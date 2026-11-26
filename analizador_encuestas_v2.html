@@ -7721,14 +7721,16 @@ function rcpGenerate() {
             grid: { display: false },
             ticks: {
               font: { size: 10 }, color: '#333',
-              maxRotation: 90, minRotation: 90, autoSkip: false,
-              padding: 24,
+              // Horizontal, envuelto en varias líneas en vez de rotado 90° —
+              // mismo criterio que el eje de Engagement/Agotamiento del One
+              // Page (ver ropWrapLines): rotar 90° con texto ya partido en
+              // líneas cortas quedaba "torcido" (cada línea corta girada de
+              // canto), no más legible que una rotación simple.
+              maxRotation: 0, minRotation: 0, autoSkip: false,
+              padding: 8,
               callback: function(val) {
                 var lbl = this.getLabelForValue(val) || '';
-                var words = lbl.split(' ');
-                var lines = [];
-                for(var wi=0; wi<words.length; wi+=3) lines.push(words.slice(wi,wi+3).join(' '));
-                return lines.length > 1 ? lines : lbl;
+                return ropWrapLines(lbl, 16);
               }
             }
           },

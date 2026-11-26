@@ -7703,7 +7703,7 @@ function rcpGenerate() {
       options: {
         responsive: true,
         maintainAspectRatio: false,
-        layout: { padding: { bottom: 30, left: 5, right: 20 } },
+        layout: { padding: { bottom: 46, left: 5, right: 20 } },
         plugins: {
           title: { display: !rcpHideTitle, text: def.nombre, font:{size:rcpFsTitle(14),weight:'bold'}, color:'#1A1916', padding:{bottom:12} },
           legend: { display: benchDatasets.length > 0, position:'bottom', labels:{font:{size:rcpFsAxis(11)},color:'#333',padding:14} },
@@ -7727,7 +7727,11 @@ function rcpGenerate() {
               // líneas cortas quedaba "torcido" (cada línea corta girada de
               // canto), no más legible que una rotación simple.
               maxRotation: 0, minRotation: 0, autoSkip: false,
-              padding: 8,
+              // El "N=xxx" se dibuja aparte (plugin rcpFloatingDot) pegado al
+              // eje (chartArea.bottom+8) — este padding es el espacio ANTES
+              // de la etiqueta de medición, así que tiene que dejar lugar
+              // para ese N además de la línea del eje, si no quedan pegados.
+              padding: 26,
               callback: function(val) {
                 var lbl = this.getLabelForValue(val) || '';
                 return ropWrapLines(lbl, 16);

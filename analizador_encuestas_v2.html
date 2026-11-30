@@ -13309,6 +13309,32 @@ async function irFindSlideByPlaceholder(zip, placeholderName) {
   return null;
 }
 
+// Cuántas copias de `basePlaceholder` trae la lámina maestra — la primera
+// sin sufijo y luego _2, _3, ... (ej. PH_CHART_DIMENSION, PH_CHART_DIMENSION_2,
+// PH_CHART_DIMENSION_3) — para mostrar varias dimensiones por lámina en vez
+// de una sola. Si la plantilla solo trae una, da 1 (comportamiento de
+// siempre, sin romper plantillas que no se hayan actualizado).
+async function irDetectSlotCount(zip, basePlaceholder) {
+  const masterPath = await irFindSlideByPlaceholder(zip, basePlaceholder);
+  if (!masterPath) return 0;
+  const xml = await zip.file(masterPath).async('string');
+  let n = 0;
+  while (xml.includes(`name="${n === 0 ? basePlaceholder : basePlaceholder + '_' + (n + 1)}"`)) n++;
+  return n || 1;
+}
+// Quita del XML de una lámina el shape <p:pic> cuyo nombre es `name` —
+// usado para los slots de más que no alcanzaron a llenarse con un ítem real
+// (última lámina de un grupo, cuando sobran menos ítems que slots), así no
+// queda una imagen vieja/repetida de la plantilla sin reemplazar.
+function irRemovePicByName(xml, name) {
+  const idx = xml.indexOf(`name="${name}"`);
+  if (idx < 0) return xml;
+  const picStart = xml.lastIndexOf('<p:pic>', idx);
+  const picEnd = xml.indexOf('</p:pic>', idx) + '</p:pic>'.length;
+  if (picStart < 0 || picEnd < 0) return xml;
+  return xml.slice(0, picStart) + xml.slice(picEnd);
+}
+
 async function irExpandSlide(zip, masterPlaceholder, items, fillFn) {
   if (!items.length) return 0;
   const masterPath = await irFindSlideByPlaceholder(zip, masterPlaceholder);
@@ -13344,9 +13370,13 @@ async function irExpandSlide(zip, masterPlaceholder, items, fillFn) {
     const newSlidePath = `ppt/slides/slide${n}.xml`;
     const newRelsPath  = `ppt/slides/_rels/slide${n}.xml.rels`;
 
-    const { tokens, images } = await fillFn(items[i], i);
+    const { tokens, images, removeImages } = await fillFn(items[i], i);
     let slideXml = masterXml.replace(/\{\{(\w+)\}\}/g, (m, key) =>
       (key in (tokens || {})) ? irEscXml(tokens[key]) : m);
+    // Slots de imagen que esta copia no usa (ej. última lámina de un grupo
+    // con menos ítems que slots) — se borran en vez de dejar la imagen de
+    // la plantilla sin reemplazar.
+    (removeImages || []).forEach(name => { slideXml = irRemovePicByName(slideXml, name); });
 
     // Cada copia necesita su PROPIA media para cada imagen que se va a
     // reemplazar — si no, todas comparten (y se pisan) el mismo archivo.
@@ -13655,11 +13685,25 @@ async function irGenerate() {
       PH_FOTO_PORTADA: coverPhotoData,
       ...chartImages,
     }, async (zip) => {
-      const n = await irExpandSlide(zip, 'PH_CHART_DIMENSION', IR._dimItems, (item) => ({
-        tokens: {},
-        images: { PH_CHART_DIMENSION: item.img },
-      }));
-      if (n) statusEl.textContent = `Insertando ${n} láminas de Resultados por Dimensión...`;
+      // Cuántas dimensiones entran por lámina depende de cuántos slots
+      // PH_CHART_DIMENSION/_2/_3... traiga la plantilla — pedido explícito:
+      // "la idea era que se mostraran 2 a 3 gráficos por lámina, no solo 1".
+      // Si la plantilla no se actualizó (sigue con un solo slot), se sigue
+      // generando una lámina por dimensión, igual que antes.
+      const slotCount = await irDetectSlotCount(zip, 'PH_CHART_DIMENSION');
+      const dimGroups = [];
+      for (let gi = 0; gi < IR._dimItems.length; gi += slotCount) dimGroups.push(IR._dimItems.slice(gi, gi + slotCount));
+      const n = await irExpandSlide(zip, 'PH_CHART_DIMENSION', dimGroups, (group) => {
+        const images = {};
+        const removeImages = [];
+        for (let s = 0; s < slotCount; s++) {
+          const placeholder = s === 0 ? 'PH_CHART_DIMENSION' : `PH_CHART_DIMENSION_${s + 1}`;
+          if (group[s]) images[placeholder] = group[s].img;
+          else removeImages.push(placeholder);
+        }
+        return { tokens: {}, images, removeImages };
+      });
+      if (n) statusEl.textContent = `Insertando ${n} lámina${n === 1 ? '' : 's'} de Resultados por Dimensión (${slotCount} por lámina)...`;
     });
     barEl.style.width = '90%';
 

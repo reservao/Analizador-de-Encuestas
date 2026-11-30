@@ -6161,6 +6161,68 @@ function rcpDimMean(rows, dimCol, itemCols) {
   return vals.length ? +(vals.reduce(function(a,b){return a+b;},0)/vals.length).toFixed(2) : null;
 }
 
+// Mapa col -> [[código,texto],...] armado una sola vez desde R_DIMS (mismos
+// ítems que usa rDimMean en Tablas Excel) — usado por rcpColMean.
+let _rcpItemsByColCache = null;
+function rcpItemsByCol(col) {
+  if (!_rcpItemsByColCache) {
+    _rcpItemsByColCache = {};
+    R_DIMS.forEach(function(d) {
+      // Engagement no tiene `items` propios (sus ítems viven en cada
+      // sub-dimensión: Vigor/Dedicación/Absorción) — hay que juntarlos para
+      // que el fallback de 'WORK_ENGAGEMENT' no quede vacío.
+      const ownItems = (d.items || []).concat((d.sub || []).flatMap(function(s) { return s.items || []; }));
+      d.cols.forEach(function(c) { if (!(c in _rcpItemsByColCache)) _rcpItemsByColCache[c] = ownItems; });
+      (d.sub || []).forEach(function(s) {
+        s.cols.forEach(function(c) { if (!(c in _rcpItemsByColCache)) _rcpItemsByColCache[c] = s.items || []; });
+      });
+    });
+  }
+  return _rcpItemsByColCache[col] || [];
+}
+// Wrapper de rcpMean(rows, col) con override por nombre de dimensión y
+// fallback a ítems individuales (vía rcpDimMean) — a diferencia de rcpMean a
+// secas, que solo mira la columna precalculada literal (ej. 'SELF_EFFICACY')
+// y no tiene ningún respaldo si esa columna no existe en el archivo.
+// Reemplaza a rcpMean en todo lugar que calcule el valor de una palanca de
+// ALL_DIMS (Recursos y Demandas, Óptimo vs Crítico, 4 Segmentos — Recursos y
+// Demandas, Demográficos) — antes esos gráficos descartaban la dimensión
+// entera si no existía la columna precalculada, aunque los ítems individuales
+// (ej. SE1-3) sí estuvieran, y tampoco respetaban el override del panel
+// "Columnas detectadas" (mismo bug ya corregido en rDimMean/rcpDimMean, ver
+// esos commits — reportado: "hay dimensiones que no se ven").
+function rcpColMean(rows, col) {
+  return rcpDimMean(rows, col, rcpItemsByCol(col).map(function(p) { return p[0]; }));
+}
+// Valor POR PERSONA (no el promedio del grupo como rcpColMean) de una
+// dimensión — con el mismo override por nombre y fallback a ítems. Se usa
+// donde hace falta clasificar fila por fila (ej. las líneas "Óptimo
+// Organizacional"/"Crítico Organizacional" de Recursos y Demandas, que
+// necesitan el Engagement y Agotamiento de CADA persona para calcular los
+// percentiles 25/75 y filtrar quién entra en cada grupo) — antes de esto
+// esas líneas usaban rcpColIdxFuzzy('WORK_ENGAGEMENT'/'EXHAUSTION') a
+// secas, así que en una base sin esas dos columnas precalculadas (solo con
+// los ítems WE1-9/EX1-4) la línea no se dibujaba (reportado: "no se ven el
+// óptimo, benchmark"). Devuelve un array del mismo largo que `rows`, con
+// `null` donde no se pudo calcular.
+function rcpRowValsForCol(rows, col) {
+  const nombre = rcpDimColToNombre(col);
+  let idx = -1;
+  if (nombre && RCP.colOverrides && Object.prototype.hasOwnProperty.call(RCP.colOverrides, nombre)) {
+    const forced = RCP.colOverrides[nombre];
+    idx = forced ? RCP.headers.indexOf(forced) : -2; // -2 = override explícito a "ninguna"
+  }
+  if (idx === -1) idx = rcpColIdxFuzzy(col);
+  if (idx >= 0) return rows.map(r => { const v = parseFloat(r[idx]); return isNaN(v) ? null : v; });
+  if (idx === -2) return rows.map(() => null);
+  const itemIdxs = rcpItemsByCol(col).map(p => rcpColIdxFuzzy(p[0])).filter(i => i >= 0);
+  if (!itemIdxs.length) return rows.map(() => null);
+  return rows.map(r => {
+    const vals = itemIdxs.map(i => parseFloat(r[i])).filter(v => !isNaN(v));
+    return vals.length ? vals.reduce((a,b)=>a+b,0)/vals.length : null;
+  });
+}
+
 function rcpRowsByMed(med) {
   if (RCP._singleMed || RCP.medCol === '__single__') return RCP.rows;
   const idx = rcpColIdx(RCP.medCol);
@@ -6528,7 +6590,7 @@ function renderRcpParams() {
         {label:'Demandas Emocionales',     col:'EMOTIONAL_DEMANDS'},
         {label:'Conflicto de Rol',         col:'ROLE_CONFLICT'},
         {label:'Trabas en el Trabajo',     col:'HASSLES'},
-      ].filter(d => rcpColIdxFuzzy(d.col)>=0);
+      ].filter(d => rcpColMean(RCP.rows, d.col) !== null);
       const dimInputs = bmDims.map(d =>
         `<label style="display:flex;align-items:center;gap:6px;font-size:12px;color:var(--text2)">
           <span style="min-width:130px">${d.label}</span>
@@ -7589,7 +7651,7 @@ function rcpGenerate() {
     {label:'Demandas Emocionales',    col:'EMOTIONAL_DEMANDS',          tipo:'demanda'},
     {label:'Conflicto de Rol',        col:'ROLE_CONFLICT',              tipo:'demanda'},
     {label:'Trabas en el Trabajo',    col:'HASSLES',                    tipo:'demanda'},
-  ].filter(d => rcpColIdxFuzzy(d.col)>=0);
+  ].filter(d => rcpColMean(RCP.rows, d.col) !== null);
 
   let chartCfg = null;
 
@@ -8088,9 +8150,8 @@ function rcpGenerate() {
     if (sortRd !== 'default') {
       const baseRows = rcpRowsByMed(med);
       const rdItems = dims.map(d => {
-        const colIdx = rcpColIdxFuzzy(d.col);
-        const vals = colIdx>=0 ? baseRows.map(r=>parseFloat(r[colIdx])).filter(v=>!isNaN(v)) : [];
-        return { label:d.label, val:vals.length?vals.reduce((a,b)=>a+b,0)/vals.length:0, n:baseRows.length, _d:d };
+        const v = rcpColMean(baseRows, d.col);
+        return { label:d.label, val:v ?? 0, n:baseRows.length, _d:d };
       });
       dims = rcpSortBar(rdItems, sortRd).map(x=>x._d);
     }
@@ -8120,7 +8181,7 @@ function rcpGenerate() {
     // dentro de "datasets" es lo que define la posición izquierda→derecha en cada grupo.
     const mainDataset = {
       label: mainLabel,
-      data: dims.map(d=>{ const v=rcpMean(mainRows,d.col); return v!==null?+v.toFixed(3):null; }),
+      data: dims.map(d=>{ const v=rcpColMean(mainRows,d.col); return v!==null?+v.toFixed(3):null; }),
       backgroundColor: barBg, borderColor: barBorder, borderWidth: 0,
       borderRadius: {topLeft:6,topRight:6,bottomLeft:0,bottomRight:0}, borderSkipped: false,
       categoryPercentage: 0.85, barPercentage: hasComp ? 1.0 : 0.75, order: 3,
@@ -8138,7 +8199,7 @@ function rcpGenerate() {
       const compLabel = compSegVal ? (compSeg+': '+compSegVal+' ('+compMed+')') : compMed;
       datasets.push({
         label: compLabel,
-        data: dims.map(d=>{ const v=rcpMean(compRows,d.col); return v!==null?+v.toFixed(3):null; }),
+        data: dims.map(d=>{ const v=rcpColMean(compRows,d.col); return v!==null?+v.toFixed(3):null; }),
         backgroundColor: 'rgba(170,170,170,0.65)', borderColor: 'rgba(130,130,130,0.8)',
         borderWidth: 0, borderRadius: {topLeft:4,topRight:4,bottomLeft:0,bottomRight:0},
         borderSkipped: false, categoryPercentage: 0.85, barPercentage: 1.0, order: 2,
@@ -8161,23 +8222,30 @@ function rcpGenerate() {
         const isOpt = src.startsWith('opt:');
         const lineMed = src.slice(isOpt ? 4 : 5); // 'opt:' = 4 chars, 'crit:' = 5 chars
         const allRows = rcpRowsByMed(lineMed);
-        const engIdx = rcpColIdxFuzzy('WORK_ENGAGEMENT'), agoIdx = rcpColIdxFuzzy('EXHAUSTION');
-        if(engIdx >= 0 && agoIdx >= 0) {
-          const eVals = allRows.map(r=>parseFloat(r[engIdx])).filter(v=>!isNaN(v)).sort((a,b)=>a-b);
-          const aVals = allRows.map(r=>parseFloat(r[agoIdx])).filter(v=>!isNaN(v)).sort((a,b)=>a-b);
+        // rcpRowValsForCol en vez de rcpColIdxFuzzy a secas: respeta el
+        // override por nombre de dimensión y cae a los ítems (WE1-9/EX1-4)
+        // si la base no trae las columnas precalculadas WORK_ENGAGEMENT/
+        // EXHAUSTION — antes, sin esas dos columnas, esta línea nunca se
+        // dibujaba (reportado: "no se ve el óptimo").
+        const engValsAll = rcpRowValsForCol(allRows, 'WORK_ENGAGEMENT');
+        const agoValsAll = rcpRowValsForCol(allRows, 'EXHAUSTION');
+        const pairs = allRows.map((r,i) => ({ r, e: engValsAll[i], a: agoValsAll[i] })).filter(p => p.e !== null && p.a !== null);
+        if(pairs.length) {
+          const eVals = pairs.map(p=>p.e).sort((a,b)=>a-b);
+          const aVals = pairs.map(p=>p.a).sort((a,b)=>a-b);
           const p75e=calcPercentile(eVals,75), p25e=calcPercentile(eVals,25);
           const p25a=calcPercentile(aVals,25), p75a=calcPercentile(aVals,75);
           if(isOpt) {
-            lineRows = allRows.filter(r=>parseFloat(r[engIdx])>=p75e && parseFloat(r[agoIdx])<=p25a);
+            lineRows = pairs.filter(p=>p.e>=p75e && p.a<=p25a).map(p=>p.r);
             lineLabel = 'Óptimo org: '+lineMed;
           } else {
-            lineRows = allRows.filter(r=>parseFloat(r[engIdx])<=p25e && parseFloat(r[agoIdx])>=p75a);
+            lineRows = pairs.filter(p=>p.e<=p25e && p.a>=p75a).map(p=>p.r);
             lineLabel = 'Crítico org: '+lineMed;
           }
         }
       }
       if(lineRows && lineRows.length > 0) {
-        const lineData = dims.map(d=>{ const v=rcpMean(lineRows,d.col); return v!==null?+v.toFixed(3):null; });
+        const lineData = dims.map(d=>{ const v=rcpColMean(lineRows,d.col); return v!==null?+v.toFixed(3):null; });
         if(lineData.some(v=>v!==null)) {
           // Convert hex color to rgba for fill
           const r=parseInt(color.slice(1,3),16), g=parseInt(color.slice(3,5),16), b=parseInt(color.slice(5,7),16);
@@ -8836,15 +8904,15 @@ function rcpGenerate() {
 
     if(sortOC !== 'default') {
       const ocItems = ocDims.map(d => {
-        const v = rcpMean(optimoRows, d.col);
+        const v = rcpColMean(optimoRows, d.col);
         return { label:d.label, val:v!==null?v:0, n:optimoRows.length, _d:d };
       });
       ocDims = rcpSortBar(ocItems, sortOC).map(x=>x._d);
     }
 
     const ocLabels = ocDims.map(d => d.label);
-    const ocOptData  = ocDims.map(d => { const v=rcpMean(optimoRows,d.col);  return v!==null?+v.toFixed(3):null; });
-    const ocCritData = ocDims.map(d => { const v=rcpMean(criticoRows,d.col); return v!==null?+v.toFixed(3):null; });
+    const ocOptData  = ocDims.map(d => { const v=rcpColMean(optimoRows,d.col);  return v!==null?+v.toFixed(3):null; });
+    const ocCritData = ocDims.map(d => { const v=rcpColMean(criticoRows,d.col); return v!==null?+v.toFixed(3):null; });
 
     const ocDatasets = [
       {
@@ -9158,7 +9226,7 @@ Total: N=${q4s.n}`;
       const ok = !nminRd4s || s.rows.length >= nminRd4s;
       return {
         label: `${s.label} (N=${s.rows.length})`,
-        data: ok ? dimsRd4s.map(d => { const v = rcpMean(s.rows, d.col); return v!==null ? +v.toFixed(2) : null; }) : dimsRd4s.map(()=>null),
+        data: ok ? dimsRd4s.map(d => { const v = rcpColMean(s.rows, d.col); return v!==null ? +v.toFixed(2) : null; }) : dimsRd4s.map(()=>null),
         borderColor: s.color, backgroundColor: 'transparent',
         pointBackgroundColor: s.color, borderWidth: 2.5, tension: 0.3, pointRadius: 4,
         spanGaps: true,
@@ -9445,7 +9513,7 @@ Total: N=${q4s.n}`;
     // ── Compute metrics for a row subset ──────────────────────────────────
     function demRowMetrics(rows) {
       if(!rows.length) return null;
-      const dimVals = demDims.map(d=>{ const v=rcpMean(rows,d.col); return v!==null?+v.toFixed(2):null; });
+      const dimVals = demDims.map(d=>{ const v=rcpColMean(rows,d.col); return v!==null?+v.toFixed(2):null; });
       const eVals = rows.map(r=>parseFloat(r[engMedIdx])).filter(v=>!isNaN(v));
       const aVals = rows.map(r=>parseFloat(r[agoMedIdx])).filter(v=>!isNaN(v));
       const engMean = eVals.length ? +(eVals.reduce((s,v)=>s+v)/eVals.length).toFixed(2) : null;
@@ -13415,6 +13483,19 @@ async function irCaptureRcpChart(defId, med, opts) {
     const compMedEl = document.getElementById('rcp_comp_med');
     if (compMedEl && opts.compareMeds && opts.compareMeds.length) {
       compMedEl.value = opts.compareMeds[opts.compareMeds.length - 1];
+    }
+    // Línea de "Óptimo Organizacional" (promedio de quienes tienen Alto
+    // Engagement + bajo Agotamiento) en Recursos y Demandas — reportado que
+    // al generar el informe no aparecía, porque esta línea es opcional y
+    // hay que agregarla a mano con "+ Agregar línea comparativa" en la
+    // pestaña Gráficos; Informe Resultados nunca lo hacía por sí solo.
+    if (defId === 'recursos_demandas') {
+      const linesContainer = document.getElementById('rcp_rd_lines_container');
+      if (linesContainer && !linesContainer.children.length) {
+        rcpAddRdLine();
+        const sel = linesContainer.querySelector('select');
+        if (sel) sel.value = 'opt:' + med;
+      }
     }
   } else {
     // Charts tipo meds_multi (eng_col/agot_col/enps): la medición a reportar

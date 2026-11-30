@@ -1527,6 +1527,7 @@ tr:hover td { background: var(--bg); }
           </div>
           <button class="btn btn-secondary btn-sm" onclick="irChangeFile()">↩ Cargar otro archivo</button>
         </div>
+        <div id="ir-healthcheck" style="display:none"></div>
         <h3 style="margin-top:0">Plantilla del informe</h3>
         <div class="card" style="background:var(--info-light);border-color:var(--info-border);margin-bottom:1rem">
           <p style="margin:0;font-size:12px;color:var(--text2)">
@@ -6112,7 +6113,39 @@ function rcpPregWrapLabel(lbl, maxLen) {
   if (cur) lines.push(cur);
   return lines;
 }
+// Mapa dimCol -> nombre de dimensión/sub-dimensión (ej. 'WORK_ENGAGEMENT' ->
+// 'Engagement', 'VIGOR' -> 'Promedio Vigor'), armado una sola vez a partir de
+// R_DIMS. Se usa para que rcpDimMean respete el override puesto desde el
+// panel "Columnas detectadas" (clave = nombre de la dimensión — ver
+// rcpRenderHealthCheck/rcpHealthSetOverride), que hasta ahora solo lo leía
+// grafico_por_pregunta: eng_col/agot_col (y los benchmarks que dependen de
+// rcpDimMean) usaban SOLO dimCol como clave de override, así que un override
+// puesto por nombre de dimensión no les llegaba — igual que el bug ya
+// corregido en rDimMean (Tablas Excel), ver ese commit.
+let _rcpDimColToNombreCache = null;
+function rcpDimColToNombre(dimCol) {
+  if (!_rcpDimColToNombreCache) {
+    _rcpDimColToNombreCache = {};
+    R_DIMS.forEach(function(d) {
+      d.cols.forEach(function(c) { if (!(c in _rcpDimColToNombreCache)) _rcpDimColToNombreCache[c] = d.nombre; });
+      (d.sub || []).forEach(function(s) {
+        s.cols.forEach(function(c) { if (!(c in _rcpDimColToNombreCache)) _rcpDimColToNombreCache[c] = s.nombre; });
+      });
+    });
+  }
+  return _rcpDimColToNombreCache[dimCol];
+}
 function rcpDimMean(rows, dimCol, itemCols) {
+  const nombre = rcpDimColToNombre(dimCol);
+  if (nombre && RCP.colOverrides && Object.prototype.hasOwnProperty.call(RCP.colOverrides, nombre)) {
+    const forced = RCP.colOverrides[nombre];
+    if (!forced) return null; // '' = override explícito a "no usar ninguna columna"
+    const idx = RCP.headers.indexOf(forced);
+    if (idx >= 0) {
+      const vals = rows.map(function(r) { return parseFloat(r[idx]); }).filter(function(v) { return !isNaN(v); });
+      return vals.length ? +(vals.reduce(function(a,b){return a+b;},0)/vals.length).toFixed(2) : null;
+    }
+  }
   var v = rcpMean(rows, dimCol);
   if(v !== null) return v;
   var vals = (itemCols||[]).map(function(c){ return rcpMean(rows,c); }).filter(function(v){ return v!==null; });
@@ -7373,7 +7406,13 @@ function rcpRegisterHealthCheck(moduleTag, containerId, editable) {
   RCP_HEALTH_REGISTRY[moduleTag] = { containerId, editable };
 }
 function rcpHealthModuleObj(moduleTag) {
-  return moduleTag === 'R' ? R : moduleTag === 'RCP' ? RCP : moduleTag === 'ROP' ? ROP : null;
+  // 'IR' (Informe Resultados) no tiene datos propios — reutiliza literalmente
+  // los de RCP (📈 Gráficos), que es de donde Informe Resultados saca todos
+  // sus gráficos (ver irCaptureRcpChart/rcpGenerate). Por eso un override
+  // puesto desde el panel de Informe Resultados escribe en RCP.colOverrides
+  // — el mismo objeto que ya usa rcpGenerate — y queda aplicado también si
+  // se vuelve a la pestaña Gráficos.
+  return moduleTag === 'R' ? R : moduleTag === 'RCP' ? RCP : moduleTag === 'ROP' ? ROP : moduleTag === 'IR' ? RCP : null;
 }
 function rcpHealthSetOverride(moduleTag, key, value) {
   const obj = rcpHealthModuleObj(moduleTag);
@@ -7489,6 +7528,7 @@ function rcpRenderHealthCheck(moduleTag) {
 // muestra sean exactamente las que esos wrappers leen.
 rcpRegisterHealthCheck('R', 'r-healthcheck', true);
 rcpRegisterHealthCheck('RCP', 'rcp-healthcheck', true);
+rcpRegisterHealthCheck('IR', 'ir-healthcheck', true);
 
 function rcpGenerate() {
   const def = RCP.currentDef;
@@ -12877,6 +12917,11 @@ function irRefreshForm() {
 
   document.getElementById('ir-fname').textContent = RCP.filename || '';
   document.getElementById('ir-fmeta').textContent = RCP.rows.length + ' personas · ' + RCP.headers.length + ' columnas';
+  // Mismo panel "Columnas detectadas" (14 dimensiones + override manual) que
+  // ya usan Tablas Excel y Gráficos — reportado que el informe "agarra datos
+  // que no son" en algunas dimensiones/preguntas; esto deja verlo y
+  // corregirlo ANTES de generar, sin tener que ir a la pestaña Gráficos.
+  rcpRenderHealthCheck('IR');
 
   const medSel = document.getElementById('ir_med');
   const meds = RCP.mediciones || [];

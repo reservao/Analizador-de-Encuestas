@@ -1553,7 +1553,7 @@ tr:hover td { background: var(--bg); }
           </label>
           <label style="display:flex;flex-direction:column;gap:4px;font-size:12px;color:var(--text2)">
             Medición a reportar
-            <select id="ir_med" style="padding:7px 9px;font-size:13px;border:1px solid var(--border);border-radius:var(--radius-sm);background:var(--surface);color:var(--text)"></select>
+            <select id="ir_med" onchange="irRenderCompareMeds()" style="padding:7px 9px;font-size:13px;border:1px solid var(--border);border-radius:var(--radius-sm);background:var(--surface);color:var(--text)"></select>
           </label>
           <label style="display:flex;flex-direction:column;gap:4px;font-size:12px;color:var(--text2)">
             Alcance (N convocados)
@@ -1586,6 +1586,15 @@ tr:hover td { background: var(--bg); }
               style="padding:5px 0;font-size:12px">
           </label>
         </div>
+
+        <h3 style="margin-top:1.25rem;margin-bottom:.35rem">Comparar con mediciones anteriores (opcional)</h3>
+        <p style="margin:0 0 .5rem;font-size:12px;color:var(--text2)">
+          Se usan en las láminas de Engagement, Agotamiento y eNPS (una barra por medición marcada) y, si
+          marcas una, también como comparativo (barras grises) en Recursos y Demandas. La medición a
+          reportar de arriba siempre se incluye.
+        </p>
+        <div id="ir-compare-meds" style="display:flex;flex-direction:column;gap:4px;max-width:420px;margin-bottom:1rem"></div>
+
         <div style="margin-top:1rem;display:flex;align-items:center;gap:10px">
           <button class="btn btn-primary" id="ir-generate-btn" onclick="irGenerate()">⬇ Generar Informe (.pptx)</button>
           <span id="ir-status" style="font-size:12px;color:var(--text2)"></span>
@@ -12927,10 +12936,36 @@ function irRefreshForm() {
   const meds = RCP.mediciones || [];
   medSel.innerHTML = meds.map(m => `<option value="${escJsAttr(m)}">${escHtml(m)}</option>`).join('');
   if (meds.length) medSel.value = meds[meds.length - 1];
+  irRenderCompareMeds();
 
   const particInput = document.getElementById('ir_particip');
   const n = medSel.value ? rcpRowsByMed(medSel.value).length : RCP.rows.length;
   particInput.value = n;
+}
+
+// Mediciones anteriores para comparar en Engagement/Agotamiento/eNPS (barras
+// extra) y Recursos y Demandas (comparativo gris) — pedido explícito del
+// usuario: "los informes tienen comparativos con años anteriores, ahora no
+// lo permite". Se excluye del listado la medición principal (esa siempre va,
+// no hace falta marcarla de nuevo) y se re-arma cada vez que cambia el
+// selector de arriba, para no dejar marcada por accidente la misma medición
+// que ya es la principal.
+function irRenderCompareMeds() {
+  const container = document.getElementById('ir-compare-meds');
+  if (!container) return;
+  const medSel = document.getElementById('ir_med');
+  const primary = medSel ? medSel.value : '';
+  const meds = (RCP.mediciones || []).filter(m => m !== primary);
+  container.innerHTML = meds.length
+    ? meds.map((m, i) => `
+      <label style="display:flex;align-items:center;gap:8px;font-size:12px;color:var(--text2);cursor:pointer">
+        <input type="checkbox" id="ir_compare_${i}" value="${escJsAttr(m)}" style="width:14px;height:14px;cursor:pointer;accent-color:var(--accent)">
+        ${escHtml(m)}
+      </label>`).join('')
+    : '<span style="font-size:12px;color:var(--text2)">Esta base solo tiene una medición — no hay con qué comparar.</span>';
+}
+function irGetCompareMeds() {
+  return Array.from(document.querySelectorAll('[id^="ir_compare_"]:checked')).map(cb => cb.value);
 }
 
 function irReadImageField(inputId) {
@@ -13344,12 +13379,22 @@ function irDownloadBlob(blob, filename) {
 // IMPORTANTE: rcpGenerate() necesita que el contenedor de Gráficos esté
 // visible (layout real) para medir el canvas — por eso irGenerate() hace
 // rGoSub('charts') antes de este bloque y rGoSub('informe') al terminar.
-function irSetSingleMed(paramId, med) {
+function irSetMeds(paramId, meds) {
   // Param tipo meds_multi: un checkbox rcp_<paramId>_<i> por medición —
-  // dejamos marcada solo la medición que se está reportando.
+  // se marcan todas las que vengan en `meds` (la principal + comparativos),
+  // el resto se desmarca.
+  const wanted = new Set(meds);
   document.querySelectorAll(`input[id^="rcp_${paramId}_"]`).forEach(cb => {
-    cb.checked = (cb.value === med);
+    cb.checked = wanted.has(cb.value);
   });
+}
+// Devuelve las mediciones pedidas (principal + comparativos, deduplicadas)
+// en el mismo orden que RCP.mediciones — para que el índice de la medición
+// principal dentro del resultado coincida con la barra que realmente le
+// corresponde en el gráfico generado (ver uso para ENPS_VALUE en irGenerate).
+function irMedsOrder(primary, compareMeds) {
+  const wanted = new Set([primary, ...(compareMeds || [])]);
+  return (RCP.mediciones || []).filter(m => wanted.has(m));
 }
 
 async function irCaptureRcpChart(defId, med, opts) {
@@ -13362,8 +13407,28 @@ async function irCaptureRcpChart(defId, med, opts) {
   // luego pisarlo con la medición que realmente se está reportando.
   await new Promise(r => setTimeout(r, 90));
   const medSingle = document.getElementById('rcp_med');
-  if (medSingle) medSingle.value = med;
-  else irSetSingleMed('meds', med);
+  if (medSingle) {
+    medSingle.value = med;
+    // Comparativo en gris (solo lo soporta recursos_demandas, vía el param
+    // 'comp_med' — ver RCP_DEFS) — se usa la medición de comparación más
+    // reciente que el usuario haya marcado, si marcó alguna.
+    const compMedEl = document.getElementById('rcp_comp_med');
+    if (compMedEl && opts.compareMeds && opts.compareMeds.length) {
+      compMedEl.value = opts.compareMeds[opts.compareMeds.length - 1];
+    }
+  } else {
+    // Charts tipo meds_multi (eng_col/agot_col/enps): la medición a reportar
+    // + todos los comparativos marcados, cada uno como su propia barra —
+    // pedido explícito: "los informes tienen comparativos con años
+    // anteriores, ahora no lo permite".
+    irSetMeds('meds', irMedsOrder(med, opts.compareMeds));
+    // El default de "Segmentar por" es '__org__' (agrupa TODAS las
+    // mediciones marcadas en una sola barra "Organización") — con
+    // comparativos lo que se necesita es justo lo contrario, una barra por
+    // medición, así que se fuerza a "— Solo por medición —" (valor '').
+    const segEl = document.getElementById('rcp_seg');
+    if (segEl && opts.compareMeds && opts.compareMeds.length) segEl.value = '';
+  }
   // El título ya lo pone la lámina de la plantilla — ocultar el del gráfico
   // para no duplicarlo encima.
   const hideTitleEl = document.getElementById('rcp_hide_title');
@@ -13454,17 +13519,28 @@ async function irGenerate() {
     // Gráficos) y capturarlos como PNG para insertarlos en la plantilla.
     statusEl.textContent = 'Generando gráficos...';
     rGoSub('charts');
+    // Mediciones anteriores marcadas para comparar (ver sección "Comparar con
+    // mediciones anteriores" del formulario) — se agregan como barras extra
+    // en Engagement/Agotamiento/eNPS y como comparativo gris en Recursos y
+    // Demandas (pedido: "los informes tienen comparativos con años
+    // anteriores, ahora no lo permite").
+    const compareMeds = irGetCompareMeds();
     let chartImages;
     try {
-      const imgEngagement       = await irCaptureRcpChart('eng_col', med);
-      const imgAgotamiento      = await irCaptureRcpChart('agot_col', med);
+      const imgEngagement       = await irCaptureRcpChart('eng_col', med, { compareMeds });
+      const imgAgotamiento      = await irCaptureRcpChart('agot_col', med, { compareMeds });
       const imgSeg              = await irCaptureRcpChart('cuadrante_4seg', med);
       const imgSegRd            = await irCaptureRcpChart('cuadrante_4seg_rd', med);
-      const imgRecursosDemandas = await irCaptureRcpChart('recursos_demandas', med);
-      const imgEnps              = await irCaptureRcpChart('enps', med, { altura: 190 });
+      const imgRecursosDemandas = await irCaptureRcpChart('recursos_demandas', med, { compareMeds });
+      const imgEnps              = await irCaptureRcpChart('enps', med, { altura: 190, compareMeds });
       const dsP = RCP.chart?.data?.datasets?.find(d => d.label === 'Promotores');
       const dsD = RCP.chart?.data?.datasets?.find(d => d.label === 'Detractores');
-      tokens.ENPS_VALUE = (dsP && dsD) ? String(Math.round((dsP.data[0] ?? 0) - (dsD.data[0] ?? 0))) : '—';
+      // Con comparativos, el gráfico de eNPS trae una barra por medición — el
+      // token ENPS_VALUE debe leer la de la medición PRINCIPAL, no siempre la
+      // primera (índice 0), que es la que correspondía antes de poder elegir
+      // comparativos.
+      const enpsPrimaryIdx = Math.max(0, irMedsOrder(med, compareMeds).indexOf(med));
+      tokens.ENPS_VALUE = (dsP && dsD) ? String(Math.round((dsP.data[enpsPrimaryIdx] ?? 0) - (dsD.data[enpsPrimaryIdx] ?? 0))) : '—';
       const imgOptimoCritico    = await irCaptureRcpChart('optimo_critico', med);
 
       chartImages = {

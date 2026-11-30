@@ -1530,15 +1530,16 @@ tr:hover td { background: var(--bg); }
         <h3 style="margin-top:0">Plantilla del informe</h3>
         <div class="card" style="background:var(--info-light);border-color:var(--info-border);margin-bottom:1rem">
           <p style="margin:0;font-size:12px;color:var(--text2)">
-            Sube el <b>.pptx</b> plantilla (portada, divisor, Aplicación de la Encuesta, etc. con
+            La app ya trae cargada la plantilla estándar del sistema — no hace falta subir nada para
+            generar el informe. Solo sube un <b>.pptx</b> acá si quieres reemplazarla (debe traer los
             marcadores <code>{{CLIENTE}}</code>, <code>{{ALCANCE}}</code>, etc. y las imágenes
-            <code>PH_LOGO_CLIENTE</code> / <code>PH_FOTO_PORTADA</code>). Se usan las láminas reales
-            de la plantilla — la app solo reemplaza esos marcadores, no reconstruye el diseño.
+            <code>PH_LOGO_CLIENTE</code> / <code>PH_FOTO_PORTADA</code> / etc. con esos mismos nombres).
           </p>
         </div>
-        <div style="display:flex;align-items:center;gap:10px;margin-bottom:1.25rem">
+        <div style="display:flex;align-items:center;gap:10px;margin-bottom:1.25rem;flex-wrap:wrap">
           <input type="file" id="ir_template" accept=".pptx" onchange="irReadTemplateFile(event)"
             style="font-size:12px">
+          <button type="button" class="btn btn-secondary btn-sm" onclick="irResetTemplateToDefault()">↺ Usar la plantilla del sistema</button>
           <span id="ir-template-status" style="font-size:12px;color:var(--text2)"></span>
         </div>
 
@@ -12922,6 +12923,7 @@ function irReadTemplateFile(e) {
       if (!nSlides) throw new Error('sin slides');
       IR.templateBuffer = buf;
       IR.templateName = f.name;
+      IR.isDefaultTemplate = false;
       statusEl.textContent = `✓ Plantilla cargada: ${f.name} (${nSlides} lámina${nSlides === 1 ? '' : 's'})`;
     } catch (err) {
       console.error('[IR] Plantilla inválida:', err);
@@ -12932,6 +12934,41 @@ function irReadTemplateFile(e) {
   };
   reader.readAsArrayBuffer(f);
 }
+
+// Plantilla "de fábrica" que la app trae consigo (servida junto al .html en
+// GitHub Pages) — así el consultor no tiene que andar buscándola/subiéndola
+// cada vez. Se carga sola apenas abre la página; si el usuario sube una
+// propia con el selector de arriba, esa manual tiene prioridad y esta función
+// no vuelve a pisarla (salvo que la pidan de vuelta con el botón de reset).
+const IR_DEFAULT_TEMPLATE_URL = 'plantilla_informe_resultados.pptx';
+async function irLoadDefaultTemplate(force) {
+  if (IR.templateBuffer && !force) return;
+  const statusEl = document.getElementById('ir-template-status');
+  try {
+    if (typeof JSZip === 'undefined') return; // lib todavía no cargó — reintenta el que llame de nuevo
+    const res = await fetch(IR_DEFAULT_TEMPLATE_URL);
+    if (!res.ok) throw new Error('HTTP ' + res.status);
+    const buf = await res.arrayBuffer();
+    const zip = await JSZip.loadAsync(buf);
+    const nSlides = Object.keys(zip.files).filter(p => /^ppt\/slides\/slide\d+\.xml$/.test(p)).length;
+    if (!nSlides) throw new Error('sin slides');
+    IR.templateBuffer = buf;
+    IR.templateName = IR_DEFAULT_TEMPLATE_URL;
+    IR.isDefaultTemplate = true;
+    if (statusEl) statusEl.textContent = `✓ Usando la plantilla del sistema (${nSlides} láminas) — sube otra arriba solo si quieres reemplazarla`;
+  } catch (err) {
+    console.warn('[IR] No se pudo cargar la plantilla por defecto del sistema:', err);
+    // No es un error bloqueante: el usuario siempre puede subir la suya con
+    // el selector de arriba. irGenerate ya valida que exista una antes de generar.
+  }
+}
+function irResetTemplateToDefault() {
+  const inp = document.getElementById('ir_template');
+  if (inp) inp.value = '';
+  IR.templateBuffer = null;
+  irLoadDefaultTemplate(true);
+}
+irLoadDefaultTemplate();
 
 function irEscXml(s) {
   return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');

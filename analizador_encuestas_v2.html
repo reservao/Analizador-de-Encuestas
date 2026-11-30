@@ -1595,6 +1595,27 @@ tr:hover td { background: var(--bg); }
         </p>
         <div id="ir-compare-meds" style="display:flex;flex-direction:column;gap:4px;max-width:420px;margin-bottom:1rem"></div>
 
+        <h3 style="margin-top:1.25rem;margin-bottom:.35rem">Benchmark externo (opcional)</h3>
+        <p style="margin:0 0 .5rem;font-size:12px;color:var(--text2)">
+          Línea de referencia con valores manuales (ej. benchmark de mercado/industria) en la lámina de
+          Recursos y Demandas — no sale de la base, hay que escribirla a mano por palanca.
+        </p>
+        <label style="display:flex;align-items:center;gap:8px;font-size:13px;cursor:pointer;margin-bottom:.5rem">
+          <input type="checkbox" id="ir_bench_ext_enabled" style="cursor:pointer;accent-color:var(--accent)"
+            onchange="document.getElementById('ir-bench-ext-body').style.opacity=this.checked?'1':'0.4'">
+          Activar benchmark externo
+        </label>
+        <div id="ir-bench-ext-body" style="display:flex;flex-direction:column;gap:8px;padding:10px 12px;border:1px solid var(--border);border-radius:var(--radius-sm);background:var(--surface);opacity:0.4;max-width:760px;margin-bottom:1rem">
+          <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">
+            <input type="text" id="ir_bench_ext_name" value="Benchmark externo" placeholder="Nombre de la línea"
+              style="flex:1;min-width:160px;padding:5px 8px;font-size:12px;border:1px solid var(--border);border-radius:var(--radius-sm);background:var(--bg);color:var(--text)">
+            <label style="display:flex;align-items:center;gap:6px;font-size:12px;color:var(--text2)">
+              Color <input type="color" id="ir_bench_ext_color" value="#E53935" style="width:26px;height:26px;border:none;padding:0;cursor:pointer;border-radius:4px">
+            </label>
+          </div>
+          <div id="ir-bench-ext-dims" style="display:grid;grid-template-columns:repeat(auto-fill,minmax(240px,1fr));gap:4px 16px"></div>
+        </div>
+
         <div style="margin-top:1rem;display:flex;align-items:center;gap:10px">
           <button class="btn btn-primary" id="ir-generate-btn" onclick="irGenerate()">⬇ Generar Informe (.pptx)</button>
           <span id="ir-status" style="font-size:12px;color:var(--text2)"></span>
@@ -13005,6 +13026,7 @@ function irRefreshForm() {
   medSel.innerHTML = meds.map(m => `<option value="${escJsAttr(m)}">${escHtml(m)}</option>`).join('');
   if (meds.length) medSel.value = meds[meds.length - 1];
   irRenderCompareMeds();
+  irRenderBenchExt();
 
   const particInput = document.getElementById('ir_particip');
   const n = medSel.value ? rcpRowsByMed(medSel.value).length : RCP.rows.length;
@@ -13034,6 +13056,45 @@ function irRenderCompareMeds() {
 }
 function irGetCompareMeds() {
   return Array.from(document.querySelectorAll('[id^="ir_compare_"]:checked')).map(cb => cb.value);
+}
+
+// Benchmark externo (valores manuales por palanca, reutiliza el mismo
+// catálogo de 12 palancas que ya usa el param 'benchmark_manual' del
+// gráfico Recursos y Demandas — RCP_PALANCAS_VAR_DEFS — para no mantener
+// una cuarta lista duplicada de las mismas 12 dimensiones).
+function irRenderBenchExt() {
+  const container = document.getElementById('ir-bench-ext-dims');
+  if (!container || !RCP.headers || !RCP.headers.length) return;
+  const dims = RCP_PALANCAS_VAR_DEFS.filter(d => rcpColMean(RCP.rows, d.key) !== null);
+  container.innerHTML = dims.map(d => `
+    <label style="display:flex;align-items:center;gap:6px;font-size:12px;color:var(--text2)">
+      <span style="min-width:130px">${escHtml(d.label.replace(' (promedio)', ''))}</span>
+      <input type="number" id="ir_bench_ext_${d.key}" placeholder="—" step="0.01" min="1" max="6"
+        style="width:64px;padding:4px 6px;font-size:12px;border:1px solid var(--border);border-radius:var(--radius-sm);background:var(--surface);color:var(--text)">
+    </label>`).join('');
+}
+// Copia los valores de benchmark externo del formulario de Informe
+// Resultados a los inputs reales del gráfico Recursos y Demandas (que
+// recién existen en el DOM una vez que ese gráfico está seleccionado y
+// rcpRenderParams ya los dibujó) — así se reusa tal cual la lógica de
+// lectura que ya tiene ese gráfico (ver 'External benchmark line' dentro
+// de rcpGenerate), sin duplicarla.
+function irApplyBenchExtToChart() {
+  const enabled = document.getElementById('ir_bench_ext_enabled')?.checked;
+  const targetEnabled = document.getElementById('rcp_bench_ext_enabled');
+  if (targetEnabled) targetEnabled.checked = !!enabled;
+  if (!enabled) return;
+  const name = document.getElementById('ir_bench_ext_name')?.value;
+  const color = document.getElementById('ir_bench_ext_color')?.value;
+  const targetName = document.getElementById('rcp_bench_ext_name');
+  const targetColor = document.getElementById('rcp_bench_ext_color');
+  if (targetName && name) targetName.value = name;
+  if (targetColor && color) targetColor.value = color;
+  document.querySelectorAll('input[type=number][id^="ir_bench_ext_"]').forEach(el => {
+    const key = el.id.replace('ir_bench_ext_', '');
+    const target = document.getElementById('rcp_bench_ext_' + key);
+    if (target) target.value = el.value;
+  });
 }
 
 function irReadImageField(inputId) {
@@ -13526,6 +13587,9 @@ async function irCaptureRcpChart(defId, med, opts) {
         const sel = linesContainer.querySelector('select');
         if (sel) sel.value = 'opt:' + med;
       }
+      // Benchmark externo cargado en el formulario de Informe Resultados
+      // (pedido explícito) — se copia a los inputs reales del gráfico.
+      irApplyBenchExtToChart();
     }
   } else {
     // Charts tipo meds_multi (eng_col/agot_col/enps): la medición a reportar

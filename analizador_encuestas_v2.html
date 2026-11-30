@@ -9902,7 +9902,29 @@ function rMeanItem(rows, code, text) {
   return text ? rMean(rows, text) : null;
 }
 
+// Override manual por nombre de dimensión/sub-dimensión (clave = dim.nombre,
+// ej. 'Engagement' — la misma clave que usa el panel "Columnas detectadas",
+// ver rcpHealthCheckDim/rcpRenderHealthCheck). Antes rDimMean/rSubDimMean NO
+// revisaban esto: solo probaban su propia lista interna de candidatos
+// (dim.cols, ej. ['WORK_ENGAGEMENT','ENGD9','Engagement','engagement']), así
+// que si el primer candidato ('WORK_ENGAGEMENT') enganchaba cualquier
+// columna — aunque fuera la incorrecta — el override quedaba sin efecto en
+// la tabla aunque el panel lo mostrara "corregido" (bug real reportado:
+// "lo intentamos cambiar, pero sigue igual en las tablas").
+function rNombreOverrideMean(rows, nombre) {
+  if (!R.colOverrides || !Object.prototype.hasOwnProperty.call(R.colOverrides, nombre)) return undefined;
+  const forced = R.colOverrides[nombre];
+  if (!forced) return null; // '' = override explícito a "no usar ninguna columna"
+  const idx = R.headers.indexOf(forced);
+  if (idx < 0) return undefined;
+  const vals = rows.map(r => parseFloat(r[idx])).filter(v => !isNaN(v));
+  return vals.length ? +(vals.reduce((a,b)=>a+b,0)/vals.length).toFixed(2) : null;
+}
+
 function rDimMean(rows, dim) {
+  // 0. Override manual por nombre de dimensión (prioridad absoluta)
+  const forced = rNombreOverrideMean(rows, dim.nombre);
+  if (forced !== undefined) return forced;
   // 1. Try named columns first
   for (const c of dim.cols) {
     const v = rMean(rows, c);
@@ -9922,6 +9944,8 @@ function rDimMean(rows, dim) {
 }
 
 function rSubDimMean(rows, sub) {
+  const forced = rNombreOverrideMean(rows, sub.nombre);
+  if (forced !== undefined) return forced;
   for (const c of sub.cols) {
     const v = rMean(rows, c);
     if (v !== null) return v;

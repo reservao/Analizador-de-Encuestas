@@ -10134,40 +10134,44 @@ function rFavorRange(nombre) {
   if (nombre === 'Agotamiento' || R_FAVOR_NEGATIVAS.has(nombre)) return { lo: 1, hi: 2 };
   return { lo: 4, hi: 5 }; // resto de las palancas (recursos) — positivas
 }
-// Valor POR PERSONA de una dimensión o sub-dimensión (mismo override +
-// fallback a ítems que rDimMean/rSubDimMean, pero devuelve un array paralelo
-// a `rows` en vez de un solo promedio de grupo) — hace falta para poder
-// clasificar a cada persona en el tramo favorable/no favorable.
-function rRowValsGeneric(rows, node) {
+// % Favorabilidad — OPCIÓN A confirmada con el usuario: proporción de
+// RESPUESTAS individuales (persona × pregunta) en el tramo favorable, no el
+// promedio de cada persona clasificado después. Mismo override + fallback a
+// ítems que rDimMean/rSubDimMean; cuando la dimensión se resuelve por una
+// columna ya promediada (override manual o columna precalculada tipo
+// 'SELF_EFFICACY'), no hay "preguntas" individuales que repartir — se
+// clasifica directamente esa columna, una respuesta por persona.
+function rFavorPct(rows, node) {
+  const { lo, hi } = rFavorRange(node.nombre);
+  const pctOf = (vals) => vals.length ? +(vals.filter(v => v >= lo && v <= hi).length / vals.length * 100).toFixed(1) : null;
+
   if (R.colOverrides && Object.prototype.hasOwnProperty.call(R.colOverrides, node.nombre)) {
     const f = R.colOverrides[node.nombre];
-    if (!f) return rows.map(() => null);
+    if (!f) return null;
     const idx = R.headers.indexOf(f);
-    return idx >= 0 ? rows.map(r => { const v = parseFloat(r[idx]); return isNaN(v) ? null : v; }) : rows.map(() => null);
+    if (idx < 0) return null;
+    return pctOf(rows.map(r => parseFloat(r[idx])).filter(v => !isNaN(v)));
   }
   for (const c of (node.cols || [])) {
     const idx = rColIdx(c);
-    if (idx >= 0) return rows.map(r => { const v = parseFloat(r[idx]); return isNaN(v) ? null : v; });
+    if (idx >= 0) {
+      const vals = rows.map(r => parseFloat(r[idx])).filter(v => !isNaN(v));
+      if (vals.length) return pctOf(vals);
+    }
   }
-  if (node.sub && node.sub.length) {
-    const subVals = node.sub.map(s => rRowValsGeneric(rows, s));
-    return rows.map((_, i) => {
-      const vs = subVals.map(sv => sv[i]).filter(v => v !== null);
-      return vs.length === node.sub.length ? vs.reduce((a,b) => a+b, 0) / vs.length : null;
-    });
+  // Ítems individuales (o los de cada sub-dimensión, para Engagement) — se
+  // juntan TODAS las respuestas de TODAS las personas en una sola bolsa.
+  const itemPairs = (node.items || []).concat((node.sub || []).flatMap(s => s.items || []));
+  const idxs = itemPairs.map(([qc, ql]) => { let i = rItemIdx(qc); if (i < 0 && ql) i = rColIdx(ql); return i; }).filter(i => i >= 0);
+  if (!idxs.length) return null;
+  const allVals = [];
+  for (const r of rows) {
+    for (const i of idxs) {
+      const v = parseFloat(r[i]);
+      if (!isNaN(v)) allVals.push(v);
+    }
   }
-  const idxs = (node.items || []).map(([qc, ql]) => { let i = rItemIdx(qc); if (i < 0 && ql) i = rColIdx(ql); return i; }).filter(i => i >= 0);
-  if (!idxs.length) return rows.map(() => null);
-  return rows.map(r => {
-    const vs = idxs.map(i => parseFloat(r[i])).filter(v => !isNaN(v));
-    return vs.length ? vs.reduce((a,b) => a+b, 0) / vs.length : null;
-  });
-}
-function rFavorPct(rows, node) {
-  const vals = rRowValsGeneric(rows, node).filter(v => v !== null);
-  if (!vals.length) return null;
-  const { lo, hi } = rFavorRange(node.nombre);
-  return +(vals.filter(v => v >= lo && v <= hi).length / vals.length * 100).toFixed(1);
+  return pctOf(allVals);
 }
 
 // Modo de visualización: 'promedio' (default, sin cambios) o 'favorabilidad'.
@@ -10300,11 +10304,15 @@ function rBuildRows(groups) {
         if (itemVals.some(v => v !== null)) out.push([ql, 'item', ...itemVals]);
       }
     }
-    if (dim.nombre === 'Engagement') {
+    // "% Alto Engagement/Agotamiento" son otra métrica (umbral propio, no la
+    // escala de favorabilidad) — mostrarlas junto a "% Favorabilidad X" se
+    // presta a confusión (dos porcentajes distintos con nombre parecido),
+    // así que se ocultan cuando esa dimensión está en modo favorabilidad.
+    if (dim.nombre === 'Engagement' && dimMode !== 'favorabilidad') {
       const altoVals = groups.map(g => g.rows.length ? rCalcAltoEng(g.rows) : null);
       if (altoVals.some(v => v !== null)) out.push(['% Personas con Alto Engagement', 'subdim', ...altoVals]);
     }
-    if (dim.nombre === 'Agotamiento') {
+    if (dim.nombre === 'Agotamiento' && dimMode !== 'favorabilidad') {
       const altoVals = groups.map(g => g.rows.length ? rCalcAltoAgo(g.rows) : null);
       if (altoVals.some(v => v !== null)) out.push(['% Personas con Alto Agotamiento', 'subdim', ...altoVals]);
     }

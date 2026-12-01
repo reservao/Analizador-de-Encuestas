@@ -9809,7 +9809,7 @@ function rcpCaptureTablePNG(wrap) {
   wrap.style.width    = table.scrollWidth + 'px';
 
   html2canvas(table, {
-    scale: 2,
+    scale: 3,
     backgroundColor: '#ffffff',
     useCORS: true,
     scrollX: 0, scrollY: 0,
@@ -9846,7 +9846,18 @@ function rcpCopy4SegText() {
   }
 }
 
-function rcpDownloadPNG() {
+// Ancho CSS mínimo garantizado al exportar un gráfico de RCP a PNG — el
+// ancho real del canvas en pantalla (rcp-canvas-inner) depende de cuántos
+// bares tenga el gráfico Y de qué tan angosta esté la ventana/el panel en
+// ese momento (ver useW = Math.max(600, nBars*80, containerW) en
+// rcpGenerate), así que si se descarga con la ventana angosta, el PNG
+// hereda esa resolución chica y se ve pixelado al proyectarlo grande
+// (reportado: "al compartir pantalla en grande se ven pixeleados"). Se
+// fuerza este ancho mínimo SOLO para la captura (igual que ropCaptureFrame
+// en One Page) y se restaura después, sin afectar lo que el usuario ve en
+// su propia pantalla.
+const RCP_EXPORT_MIN_W = 1600;
+async function rcpDownloadPNG() {
   // Table mode
   const tableWrap = document.getElementById('rcp-table-wrap');
   if(tableWrap && tableWrap.style.display !== 'none') {
@@ -9864,10 +9875,19 @@ function rcpDownloadPNG() {
   if(!RCP.chart) return;
   const canvas = document.getElementById('rcp-canvas');
   if (!canvas) { alert('No hay gráfico activo.'); return; }
-  // Force redraw then capture
-  RCP.chart.draw();
-  requestAnimationFrame(() => {
-    const canvas = document.getElementById('rcp-canvas');
+
+  const canvasInner = document.getElementById('rcp-canvas-inner');
+  const prevWidth = canvasInner ? canvasInner.style.width : null;
+  const needsResize = canvasInner && canvasInner.getBoundingClientRect().width < RCP_EXPORT_MIN_W;
+  if (needsResize) {
+    canvasInner.style.width = RCP_EXPORT_MIN_W + 'px';
+    RCP.chart.resize();
+  }
+  await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
+
+  try {
+    RCP.chart.draw();
+    await new Promise(r => requestAnimationFrame(r));
     const tmp = document.createElement('canvas');
     tmp.width  = canvas.width;
     tmp.height = canvas.height;
@@ -9884,7 +9904,13 @@ function rcpDownloadPNG() {
     document.body.appendChild(a);
     a.click();
     document.body.removeChild(a);
-  });
+  } finally {
+    if (needsResize) {
+      canvasInner.style.width = prevWidth;
+      RCP.chart.resize();
+      await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
+    }
+  }
 }
 
 

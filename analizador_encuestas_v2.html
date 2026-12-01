@@ -1074,6 +1074,18 @@ tr:hover td { background: var(--bg); }
         <div id="r-sheet-opts" style="display:grid;grid-template-columns:1fr 1fr;gap:8px"></div>
       </div>
 
+      <div class="card">
+        <div class="slbl" style="margin-top:0">Modo de visualización</div>
+        <p style="font-size:12px;color:var(--text2);margin-bottom:.75rem">
+          Para toda la tabla — cada dimensión se puede pisar individualmente en "Columnas detectadas" de arriba.
+        </p>
+        <select id="r-favor-global" onchange="rSetFavorGlobal(this.value)"
+          style="padding:7px 10px;font-size:13px;border:1px solid var(--border);border-radius:var(--radius-sm);background:var(--surface);color:var(--text)">
+          <option value="promedio">Promedio</option>
+          <option value="favorabilidad">% Favorabilidad</option>
+        </select>
+      </div>
+
       <div id="r-generate-btn-wrap">
         <button class="btn btn-primary" onclick="rGenerate()" id="r-gen-btn">
           Generar y descargar Excel →
@@ -7555,6 +7567,16 @@ function rcpRenderHealthCheck(moduleTag) {
         <option value="">— automático —</option>
         ${headers.map(h => `<option value="${escHtml(h)}" ${overrides[dim.nombre] === h ? 'selected' : ''}>${escHtml(h)}</option>`).join('')}
       </select>` : '';
+    // Promedio / % Favorabilidad por dimensión — pisa el modo global (ver
+    // rSetFavorGlobal/el selector arriba de la tabla) solo para esta
+    // dimensión puntual. Por ahora solo en Tablas Excel (paso 1 del pedido).
+    const favorHtml = (reg.editable && moduleTag === 'R') ? `
+      <select onchange="rSetFavorPerDim('${escJsAttr(dim.nombre)}', this.value)"
+        style="font-size:11px;padding:3px 6px;border:1px solid var(--border);border-radius:6px;background:var(--surface);color:var(--text)">
+        <option value="">— global (${R_FAVOR_MODE.global === 'favorabilidad' ? '% Favorabilidad' : 'Promedio'}) —</option>
+        <option value="promedio" ${R_FAVOR_MODE.perDim[dim.nombre] === 'promedio' ? 'selected' : ''}>Promedio</option>
+        <option value="favorabilidad" ${R_FAVOR_MODE.perDim[dim.nombre] === 'favorabilidad' ? 'selected' : ''}>% Favorabilidad</option>
+      </select>` : '';
 
     return `<details style="border-bottom:1px solid var(--border);padding:4px 0">
       <summary style="cursor:pointer;display:flex;align-items:center;gap:10px;font-size:12px;flex-wrap:wrap">
@@ -7562,6 +7584,7 @@ function rcpRenderHealthCheck(moduleTag) {
         <span style="flex:0 0 190px">${escHtml(dim.nombre)}</span>
         <span style="flex:1;min-width:140px">${detail}</span>
         ${overrideHtml}
+        ${favorHtml}
       </summary>
       <div style="padding:6px 0 6px 24px">${itemsDetailRows || '<span style="font-size:11px;color:var(--text2)">Esta dimensión no tiene ítems individuales definidos.</span>'}</div>
     </details>`;
@@ -10093,6 +10116,77 @@ function rSubDimMean(rows, sub) {
   return itemVals.length ? +(itemVals.reduce((a,b)=>a+b,0)/itemVals.length).toFixed(2) : null;
 }
 
+// ── % Favorabilidad (modo alternativo al promedio) ─────────────────────────
+// Paso 1 del pedido "mostrar todo en % de favorabilidad" — por ahora solo en
+// Tablas Excel. Cortes confirmados con el usuario:
+//   Engagement (y sus 3 sub-dimensiones, misma escala 0-6): favorable = 4-6
+//   Agotamiento (escala 1-4, invertida: menos es mejor):    favorable = 1-2
+//   Palancas positivas (recursos, escala 1-5):              favorable = 4-5
+//   Palancas negativas (demandas, escala 1-5, invertida):   favorable = 1-2
+const R_FAVOR_NEGATIVAS = new Set([
+  'Presión en el Trabajo', 'Demandas Cognitivas', 'Demandas Emocionales',
+  'Conflicto de Rol', 'Trabas en el Trabajo',
+]);
+function rFavorRange(nombre) {
+  if (nombre === 'Engagement' || nombre === 'Promedio Vigor' || nombre === 'Promedio Dedicación' || nombre === 'Promedio Absorción') {
+    return { lo: 4, hi: 6 };
+  }
+  if (nombre === 'Agotamiento' || R_FAVOR_NEGATIVAS.has(nombre)) return { lo: 1, hi: 2 };
+  return { lo: 4, hi: 5 }; // resto de las palancas (recursos) — positivas
+}
+// Valor POR PERSONA de una dimensión o sub-dimensión (mismo override +
+// fallback a ítems que rDimMean/rSubDimMean, pero devuelve un array paralelo
+// a `rows` en vez de un solo promedio de grupo) — hace falta para poder
+// clasificar a cada persona en el tramo favorable/no favorable.
+function rRowValsGeneric(rows, node) {
+  if (R.colOverrides && Object.prototype.hasOwnProperty.call(R.colOverrides, node.nombre)) {
+    const f = R.colOverrides[node.nombre];
+    if (!f) return rows.map(() => null);
+    const idx = R.headers.indexOf(f);
+    return idx >= 0 ? rows.map(r => { const v = parseFloat(r[idx]); return isNaN(v) ? null : v; }) : rows.map(() => null);
+  }
+  for (const c of (node.cols || [])) {
+    const idx = rColIdx(c);
+    if (idx >= 0) return rows.map(r => { const v = parseFloat(r[idx]); return isNaN(v) ? null : v; });
+  }
+  if (node.sub && node.sub.length) {
+    const subVals = node.sub.map(s => rRowValsGeneric(rows, s));
+    return rows.map((_, i) => {
+      const vs = subVals.map(sv => sv[i]).filter(v => v !== null);
+      return vs.length === node.sub.length ? vs.reduce((a,b) => a+b, 0) / vs.length : null;
+    });
+  }
+  const idxs = (node.items || []).map(([qc, ql]) => { let i = rItemIdx(qc); if (i < 0 && ql) i = rColIdx(ql); return i; }).filter(i => i >= 0);
+  if (!idxs.length) return rows.map(() => null);
+  return rows.map(r => {
+    const vs = idxs.map(i => parseFloat(r[i])).filter(v => !isNaN(v));
+    return vs.length ? vs.reduce((a,b) => a+b, 0) / vs.length : null;
+  });
+}
+function rFavorPct(rows, node) {
+  const vals = rRowValsGeneric(rows, node).filter(v => v !== null);
+  if (!vals.length) return null;
+  const { lo, hi } = rFavorRange(node.nombre);
+  return +(vals.filter(v => v >= lo && v <= hi).length / vals.length * 100).toFixed(1);
+}
+
+// Modo de visualización: 'promedio' (default, sin cambios) o 'favorabilidad'.
+// `global` es el default para toda la tabla; `perDim` (clave = dim.nombre o
+// sub.nombre) pisa el global solo para esa dimensión puntual — mismo patrón
+// de prioridad que R.colOverrides.
+let R_FAVOR_MODE = { global: 'promedio', perDim: {} };
+function rFavorModeFor(nombre) {
+  return R_FAVOR_MODE.perDim[nombre] || R_FAVOR_MODE.global;
+}
+function rSetFavorGlobal(mode) {
+  R_FAVOR_MODE.global = mode;
+  rcpRenderHealthCheck('R');
+}
+function rSetFavorPerDim(nombre, mode) {
+  if (mode) R_FAVOR_MODE.perDim[nombre] = mode; else delete R_FAVOR_MODE.perDim[nombre];
+  rcpRenderHealthCheck('R');
+}
+
 // Columnas binarias "Alto Engagement"/"Alto Agotamiento" — igual que en One
 // Page (ver ropFindAltoEngCol/ropFindAltoAgotCol), se detectan por nombre de
 // columna, no por código de ítem como el resto de R_DIMS, así que no tenían
@@ -10171,20 +10265,28 @@ function rBuildRows(groups) {
   function hasData(row) { return row.slice(2).some(v => v !== null && v !== undefined); }
 
   for (const dim of R_DIMS) {
+    const dimMode = rFavorModeFor(dim.nombre);
     const dimVals = groups.map(g => {
-      const v = g.rows.length ? rDimMean(g.rows, dim) : null;
+      if (!g.rows.length) return null;
+      const v = dimMode === 'favorabilidad' ? rFavorPct(g.rows, dim) : rDimMean(g.rows, dim);
       return v !== null ? +parseFloat(v).toFixed(2) : null;
     });
     // Skip entire dimension block if no group has data
     if (dimVals.every(v => v === null)) continue;
 
-    out.push([`Promedio ${dim.nombre}`, 'dim', ...dimVals]);
+    const dimLabel = dimMode === 'favorabilidad' ? `% Favorabilidad ${dim.nombre}` : `Promedio ${dim.nombre}`;
+    out.push([dimLabel, 'dim', ...dimVals]);
 
     if (dim.sub) {
       for (const sub of dim.sub) {
-        const subVals = groups.map(g => g.rows.length ? rSubDimMean(g.rows, sub) : null);
+        const subMode = rFavorModeFor(sub.nombre);
+        const subVals = groups.map(g => {
+          if (!g.rows.length) return null;
+          return subMode === 'favorabilidad' ? rFavorPct(g.rows, sub) : rSubDimMean(g.rows, sub);
+        });
         if (subVals.some(v => v !== null)) {
-          out.push([sub.nombre, 'subdim', ...subVals]);
+          const subLabel = subMode === 'favorabilidad' ? `% Favorabilidad ${sub.nombre.replace(/^Promedio /, '')}` : sub.nombre;
+          out.push([subLabel, 'subdim', ...subVals]);
           for (const [qc, ql] of sub.items) {
             const itemVals = groups.map(g => g.rows.length ? rMeanItem(g.rows, qc, ql) : null);
             if (itemVals.some(v => v !== null)) out.push([ql, 'item', ...itemVals]);

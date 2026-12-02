@@ -1351,6 +1351,17 @@ tr:hover td { background: var(--bg); }
 
       <div id="rop-sheetpicker" style="display:none"></div>
       <div id="rop-healthcheck" style="display:none"></div>
+      <div class="card" id="rop-favor-card" style="display:none">
+        <div class="slbl" style="margin-top:0">Modo de visualización</div>
+        <p style="font-size:12px;color:var(--text2);margin-bottom:.75rem">
+          Para Engagement y Agotamiento — se puede pisar individualmente en "Columnas detectadas" de arriba.
+        </p>
+        <select id="rop-favor-global" onchange="ropSetFavorGlobal(this.value)"
+          style="padding:7px 10px;font-size:13px;border:1px solid var(--border);border-radius:var(--radius-sm);background:var(--surface);color:var(--text)">
+          <option value="promedio">Promedio</option>
+          <option value="favorabilidad">% Favorabilidad</option>
+        </select>
+      </div>
 
       <!-- Paso 2: Filtros -->
       <div id="rop-filters-wrap" style="display:none">
@@ -11948,10 +11959,88 @@ function ropHealthSetOverride(key, value) {
   ropRenderHealthCheck();
 }
 
+// ── % Favorabilidad (One Page) — paso 3 del rollout Promedio/% Favorabilidad ──
+// Mismo patrón que R_FAVOR_MODE/RCP_FAVOR_MODE, pero clave por dim.id (como usa
+// MAESTRO), no por dim.nombre: MAESTRO tiene capitalización distinta a R_DIMS
+// (ej. "Presión en el trabajo" vs "Presión en el Trabajo") y rFavorRange()
+// hace match exacto de string, así que no se le puede pasar dim.nombre
+// directo — se traduce por esta tabla. Por ahora solo Engagement/Agotamiento
+// tienen gráfico propio en One Page con eje adaptable a %; las 12 palancas de
+// Recursos y Demandas comparten un solo eje 1-5 entre todas (ver ropRenderRD)
+// y no se adaptan todavía — mezclar ahí promedio (1-5) y % (0-100) en un
+// mismo eje requeriría una decisión de diseño aparte, no solo este cambio.
+const ROP_FAVOR_NAME_BY_ID = { engagement: 'Engagement', agotamiento: 'Agotamiento' };
+let ROP_FAVOR_MODE = { global: 'promedio', perDim: {} };
+function ropFavorModeFor(dimId) { return ROP_FAVOR_MODE.perDim[dimId] || ROP_FAVOR_MODE.global; }
+function ropSetFavorGlobal(mode) {
+  ROP_FAVOR_MODE.global = mode;
+  ropRenderHealthCheck();
+  if (ROP.rows && ROP.rows.length) ropGenerate(true);
+}
+function ropSetFavorPerDim(dimId, mode) {
+  if (mode) ROP_FAVOR_MODE.perDim[dimId] = mode; else delete ROP_FAVOR_MODE.perDim[dimId];
+  ropRenderHealthCheck();
+  if (ROP.rows && ROP.rows.length) ropGenerate(true);
+}
+
+// Opción A (pool de respuestas individuales, no promedio-de-promedios) para
+// Engagement/Agotamiento, usando la misma cadena de resolución de columnas
+// que ropCalcEng/ropCalcAgot (ítems vía ropItemTextCol → altPreguntas →
+// columna pre-calculada de respaldo vía ropFindSysCol).
+function ropFavorPct(dimId, rows) {
+  const dim = MAESTRO.find(d => d.id === dimId);
+  if (!dim) return null;
+  const nombre = ROP_FAVOR_NAME_BY_ID[dimId] || dim.nombre;
+  const { lo, hi } = rFavorRange(nombre);
+  const pctOf = (vals) => vals.length ? +(vals.filter(v => v >= lo && v <= hi).length / vals.length * 100).toFixed(1) : null;
+  let qCols = dim.preguntas.map(q => ropItemTextCol(q)).filter(Boolean);
+  if (!qCols.length && dim.altPreguntas) qCols = dim.altPreguntas.map(q => ropFindCol(q)).filter(Boolean);
+  if (qCols.length) {
+    const idxs = qCols.map(c => ROP.headers.indexOf(c)).filter(i => i >= 0);
+    if (!idxs.length) return null;
+    const allVals = [];
+    for (const r of rows) for (const i of idxs) { const v = parseFloat(r[i]); if (!isNaN(v)) allVals.push(v); }
+    return pctOf(allVals);
+  }
+  const sysCol = ropFindSysCol(dim);
+  if (!sysCol) return null;
+  const idx = ROP.headers.indexOf(sysCol);
+  if (idx < 0) return null;
+  return pctOf(rows.map(r => parseFloat(r[idx])).filter(v => !isNaN(v)));
+}
+
+// Envuelve ropCalcEng/ropCalcAgot: en modo favorabilidad usa ropFavorPct y
+// anula el % Alto Engagement/Agotamiento (pct) — mostrar ambos % juntos
+// confunde, mismo criterio ya aplicado en R y RCP.
+function ropEngValue(rows) {
+  if (ropFavorModeFor('engagement') === 'favorabilidad') return { avg: ropFavorPct('engagement', rows), pct: null };
+  return ropCalcEng(rows);
+}
+function ropAgotValue(rows) {
+  if (ropFavorModeFor('agotamiento') === 'favorabilidad') return { avg: ropFavorPct('agotamiento', rows), pct: null };
+  return ropCalcAgot(rows);
+}
+
 function ropRenderHealthCheck() {
   const container = document.getElementById('rop-healthcheck');
   if (!container) return;
-  if (!ROP.headers || !ROP.headers.length) { container.innerHTML = ''; container.style.display = 'none'; return; }
+  const favorCard = document.getElementById('rop-favor-card');
+  if (!ROP.headers || !ROP.headers.length) {
+    container.innerHTML = ''; container.style.display = 'none';
+    if (favorCard) favorCard.style.display = 'none';
+    return;
+  }
+  if (favorCard) favorCard.style.display = '';
+  const favorGlobalSel = document.getElementById('rop-favor-global');
+  if (favorGlobalSel) favorGlobalSel.value = ROP_FAVOR_MODE.global;
+  // Mismo fix de colapso que rcpRenderHealthCheck: este panel se reconstruye
+  // entero cada vez que cambia un override o el modo de favorabilidad, así
+  // que hay que guardar qué <details> estaban abiertos ANTES de reconstruir
+  // (por data-dim) y restaurarlos después.
+  const openDims = new Set(
+    Array.from(container.querySelectorAll('details[data-dim][open]')).map(d => d.dataset.dim)
+  );
+  const outerWasOpen = !!container.querySelector('details[data-outer][open]');
   const headers = ROP.headers, overrides = ROP.colOverrides || {};
   const dims = MAESTRO.filter(d => d.id !== 'enps');
   const results = dims.map(dim => ({ dim, r: ropHealthCheckDim(dim) }));
@@ -11996,11 +12085,24 @@ function ropRenderHealthCheck() {
         ${headers.map(h => `<option value="${escHtml(h)}" ${overrides[sysKey] === h ? 'selected' : ''}>${escHtml(h)}</option>`).join('')}
       </select>`;
 
-    return `<details style="border-bottom:1px solid var(--border);padding:4px 0">
+    // Promedio / % Favorabilidad — por ahora solo Engagement/Agotamiento
+    // tienen gráfico propio adaptado a eje 0-100% (ver ropRenderEng/Agot);
+    // las 12 palancas de Recursos y Demandas comparten un solo eje 1-5 entre
+    // todas y aún no se adaptan (ver nota junto a ROP_FAVOR_NAME_BY_ID).
+    const favorHtml = ROP_FAVOR_NAME_BY_ID[dim.id] ? `
+      <select onchange="ropSetFavorPerDim('${escJsAttr(dim.id)}', this.value)"
+        style="font-size:11px;padding:3px 6px;border:1px solid var(--border);border-radius:6px;background:var(--surface);color:var(--text)">
+        <option value="">— global (${ROP_FAVOR_MODE.global === 'favorabilidad' ? '% Favorabilidad' : 'Promedio'}) —</option>
+        <option value="promedio" ${ROP_FAVOR_MODE.perDim[dim.id] === 'promedio' ? 'selected' : ''}>Promedio</option>
+        <option value="favorabilidad" ${ROP_FAVOR_MODE.perDim[dim.id] === 'favorabilidad' ? 'selected' : ''}>% Favorabilidad</option>
+      </select>` : '';
+
+    return `<details data-dim="${escJsAttr(dim.id)}" style="border-bottom:1px solid var(--border);padding:4px 0">
       <summary style="cursor:pointer;display:flex;align-items:center;gap:10px;font-size:12px;flex-wrap:wrap">
         <span style="color:${iconColor};width:14px;flex-shrink:0">${icon}</span>
         <span style="flex:0 0 190px">${escHtml(dim.nombre)}</span>
         <span style="flex:1;min-width:140px">${detail}</span>
+        ${favorHtml}
       </summary>
       <div style="padding:6px 0 6px 24px">
         ${itemsDetailRows}
@@ -12025,7 +12127,7 @@ function ropRenderHealthCheck() {
         <option value="">— automático —</option>
         ${headers.map(h => `<option value="${escHtml(h)}" ${overrides[overrideKey] === h ? 'selected' : ''}>${escHtml(h)}</option>`).join('')}
       </select>`;
-    return `<details style="border-bottom:1px solid var(--border);padding:4px 0">
+    return `<details data-dim="${escJsAttr(overrideKey)}" style="border-bottom:1px solid var(--border);padding:4px 0">
       <summary style="cursor:pointer;display:flex;align-items:center;gap:10px;font-size:12px;flex-wrap:wrap">
         <span style="color:${color};width:14px;flex-shrink:0">${icon}</span>
         <span style="flex:0 0 190px">${escHtml(label)}</span>
@@ -12049,7 +12151,7 @@ function ropRenderHealthCheck() {
     <div style="display:flex;align-items:center;gap:8px;font-size:13px;font-weight:600;color:${allOk ? '#2E7D32' : '#B23B2E'}">
       ${allOk ? '✅' : '🛑'} ${escHtml(bannerText)}
     </div>
-    <details style="margin-top:8px">
+    <details data-outer="1" ${outerWasOpen ? 'open' : ''} style="margin-top:8px">
       <summary style="cursor:pointer;font-size:12px;color:var(--text2)">Ver detalle de las ${total} dimensiones (y corregir si hace falta)</summary>
       <div style="margin-top:8px">${rowsHtml}${flagRowsHtml}</div>
       <div style="margin-top:6px;font-size:10px;color:var(--text2)">
@@ -12057,6 +12159,12 @@ function ropRenderHealthCheck() {
       </div>
     </details>
   </div>`;
+  // Restaurar qué dimensiones puntuales quedaron abiertas (ver openDims más
+  // arriba) — sin esto, cada cambio de override/modo colapsaba TODO de
+  // nuevo y había que volver a abrir fila por fila.
+  container.querySelectorAll('details[data-dim]').forEach(d => {
+    if (openDims.has(d.dataset.dim)) d.open = true;
+  });
 }
 
 function ropCalcEnps(rows) {
@@ -12304,6 +12412,7 @@ const ropValLabelPlugin = {
   id:'ropValLabel',
   afterDatasetsDraw(chart) {
     if (!chart.config.options._valLabels) return;
+    const favorMode = !!chart.config.options._favorMode;
     const {ctx} = chart;
     chart.data.datasets.forEach((ds, di) => {
       const meta = chart.getDatasetMeta(di);
@@ -12316,7 +12425,7 @@ const ropValLabelPlugin = {
         ctx.font = ropCanvasFont('engAgotValue', 12, true);
         ctx.textAlign = 'center';
         ctx.textBaseline = 'bottom';
-        ctx.fillText(Number(v).toFixed(2), bar.x, bar.y - 2);
+        ctx.fillText(favorMode ? Number(v).toFixed(1)+'%' : Number(v).toFixed(2), bar.x, bar.y - 2);
         ctx.restore();
       });
     });
@@ -12565,15 +12674,18 @@ function ropGetN(rows, medicion, clasificaciones) {
 }
 
 function ropRenderEng(filterSets, showOrg) {
-  const engOrg = showOrg ? ropCalcEng(filterSets[0].orgRows) : null;
+  const favorMode = ropFavorModeFor('engagement') === 'favorabilidad';
+  const engOrg = showOrg ? ropEngValue(filterSets[0].orgRows) : null;
 
   const sumEl = document.getElementById('rop-sum-eng');
   if (showOrg && engOrg && engOrg.avg != null) {
     sumEl.style.display = 'flex';
     sumEl.innerHTML =
       `<div class="rop-sum-line"><span class="rop-sum-label">Promedio Organizacional</span></div>` +
-      `<div class="rop-sum-line"><span>Promedio de Engagement:</span><span class="rop-sum-val">${engOrg.avg.toFixed(2)}</span></div>` +
-      (engOrg.pct != null ? `<div class="rop-sum-line"><span>% personas en Alto Engagement:</span><span class="rop-sum-pct">${engOrg.pct.toFixed(0)}%</span></div>` : '');
+      (favorMode
+        ? `<div class="rop-sum-line"><span>% Favorabilidad Engagement:</span><span class="rop-sum-val">${engOrg.avg.toFixed(1)}%</span></div>`
+        : `<div class="rop-sum-line"><span>Promedio de Engagement:</span><span class="rop-sum-val">${engOrg.avg.toFixed(2)}</span></div>` +
+          (engOrg.pct != null ? `<div class="rop-sum-line"><span>% personas en Alto Engagement:</span><span class="rop-sum-pct">${engOrg.pct.toFixed(0)}%</span></div>` : ''));
   } else { sumEl.style.display = 'none'; }
 
   const filterMetaEng = filterSets.map(fs => fs.rows.length === 0 ? 'nodata' : fs.rows.length < ROP_N_MIN ? 'confidential' : 'ok');
@@ -12591,7 +12703,7 @@ function ropRenderEng(filterSets, showOrg) {
     ...ropWrapLines(fs.chartLabel || fs.titleLabel || fs.label || '', engAgotMaxChars),
     `N=${fs.rows.length}`
   ]);
-  const engVals = filterSets.map(fs => ropCalcEng(fs.rows));
+  const engVals = filterSets.map(fs => ropEngValue(fs.rows));
   const axisFont = { size: ropFontSize('engAgotAxis', engAgotAxisBase), weight: ropFontWeightStr('engAgotAxis', false) };
   const axisColor = ropFontColor('engAgotAxis', '#333');
 
@@ -12603,7 +12715,7 @@ function ropRenderEng(filterSets, showOrg) {
       backgroundColor: filterSets.map((_, i) => i === 0 ? ropHex2rgba(ROP.colors.engBar,0.85) : ropHex2rgba(ROP.colors.compGray,0.65)),
       borderRadius:5,
       maxBarThickness:72,
-      _pcts: engVals.map(e => e.pct),
+      _pcts: favorMode ? engVals.map(() => null) : engVals.map(e => e.pct),
     }]},
     plugins:[ropValLabelPlugin, ropPctBadgePlugin, ropConfidentialPlugin],
     options:{
@@ -12620,11 +12732,13 @@ function ropRenderEng(filterSets, showOrg) {
       // animación, el canvas siempre tiene el valor final apenas se redibuja.
       responsive:true, maintainAspectRatio:false, devicePixelRatio:3, animation:false,
       layout:{ padding:{ top:18 } },
-      _valLabels:true,
+      _valLabels:true, _favorMode:favorMode,
       plugins:{ legend:{display:false},
-        tooltip:{ callbacks:{ label: ctx => ctx.parsed.y != null ? ctx.parsed.y.toFixed(2) : '—' } } },
+        tooltip:{ callbacks:{ label: ctx => ctx.parsed.y != null ? (favorMode ? ctx.parsed.y.toFixed(1)+'%' : ctx.parsed.y.toFixed(2)) : '—' } } },
       scales:{
-        y:{ min:0, max:6, ticks:{stepSize:1,font:axisFont,color:axisColor}, grid:{color:'rgba(0,0,0,.05)'} },
+        y: favorMode
+          ? { min:0, max:100, ticks:{stepSize:20,font:axisFont,color:axisColor,callback:v=>v+'%'}, grid:{color:'rgba(0,0,0,.05)'} }
+          : { min:0, max:6, ticks:{stepSize:1,font:axisFont,color:axisColor}, grid:{color:'rgba(0,0,0,.05)'} },
         y2:{ display:false, position:'right', min:0, max:100 },
         // maxRotation/minRotation:0 — sin esto, Chart.js rota las etiquetas
         // apenas el ancho disponible se achica (rotación automática activada
@@ -12642,15 +12756,18 @@ function ropRenderEng(filterSets, showOrg) {
 }
 
 function ropRenderAgot(filterSets, showOrg) {
-  const agotOrg = showOrg ? ropCalcAgot(filterSets[0].orgRows) : null;
+  const favorMode = ropFavorModeFor('agotamiento') === 'favorabilidad';
+  const agotOrg = showOrg ? ropAgotValue(filterSets[0].orgRows) : null;
 
   const sumEl = document.getElementById('rop-sum-agot');
   if (showOrg && agotOrg && agotOrg.avg != null) {
     sumEl.style.display = 'flex';
     sumEl.innerHTML =
       `<div class="rop-sum-line"><span class="rop-sum-label">Promedio Organizacional</span></div>` +
-      `<div class="rop-sum-line"><span>Promedio de Agotamiento:</span><span class="rop-sum-val" style="color:#ef4444">${agotOrg.avg.toFixed(2)}</span></div>` +
-      (agotOrg.pct != null ? `<div class="rop-sum-line"><span>% personas en Alto Agotamiento:</span><span class="rop-sum-pct" style="color:#f59e0b">${agotOrg.pct.toFixed(0)}%</span></div>` : '');
+      (favorMode
+        ? `<div class="rop-sum-line"><span>% Favorabilidad Agotamiento:</span><span class="rop-sum-val" style="color:#ef4444">${agotOrg.avg.toFixed(1)}%</span></div>`
+        : `<div class="rop-sum-line"><span>Promedio de Agotamiento:</span><span class="rop-sum-val" style="color:#ef4444">${agotOrg.avg.toFixed(2)}</span></div>` +
+          (agotOrg.pct != null ? `<div class="rop-sum-line"><span>% personas en Alto Agotamiento:</span><span class="rop-sum-pct" style="color:#f59e0b">${agotOrg.pct.toFixed(0)}%</span></div>` : ''));
   } else { sumEl.style.display = 'none'; }
 
   const filterMetaAgot = filterSets.map(fs => fs.rows.length === 0 ? 'nodata' : fs.rows.length < ROP_N_MIN ? 'confidential' : 'ok');
@@ -12663,7 +12780,7 @@ function ropRenderAgot(filterSets, showOrg) {
     ...ropWrapLines(fs.chartLabel || fs.titleLabel || fs.label || '', engAgotMaxChars),
     `N=${fs.rows.length}`
   ]);
-  const agotVals = filterSets.map(fs => ropCalcAgot(fs.rows));
+  const agotVals = filterSets.map(fs => ropAgotValue(fs.rows));
   const axisFont = { size: ropFontSize('engAgotAxis', engAgotAxisBase), weight: ropFontWeightStr('engAgotAxis', false) };
   const axisColor = ropFontColor('engAgotAxis', '#333');
 
@@ -12675,17 +12792,19 @@ function ropRenderAgot(filterSets, showOrg) {
       backgroundColor: filterSets.map((_, i) => i === 0 ? ropHex2rgba(ROP.colors.agotBar,0.85) : ropHex2rgba(ROP.colors.compGray,0.65)),
       borderRadius:5,
       maxBarThickness:72,
-      _pcts: agotVals.map(a => a.pct),
+      _pcts: favorMode ? agotVals.map(() => null) : agotVals.map(a => a.pct),
     }]},
     plugins:[ropValLabelPlugin, ropPctBadgePlugin, ropConfidentialPlugin],
     options:{
       responsive:true, maintainAspectRatio:false, devicePixelRatio:3, animation:false,
       layout:{ padding:{ top:18 } },
-      _valLabels:true,
+      _valLabels:true, _favorMode:favorMode,
       plugins:{ legend:{display:false},
-        tooltip:{ callbacks:{ label: ctx => ctx.parsed.y != null ? ctx.parsed.y.toFixed(2) : '—' } } },
+        tooltip:{ callbacks:{ label: ctx => ctx.parsed.y != null ? (favorMode ? ctx.parsed.y.toFixed(1)+'%' : ctx.parsed.y.toFixed(2)) : '—' } } },
       scales:{
-        y:{ min:1, max:4, ticks:{stepSize:1,font:axisFont,color:axisColor}, grid:{color:'rgba(0,0,0,.05)'} },
+        y: favorMode
+          ? { min:0, max:100, ticks:{stepSize:20,font:axisFont,color:axisColor,callback:v=>v+'%'}, grid:{color:'rgba(0,0,0,.05)'} }
+          : { min:1, max:4, ticks:{stepSize:1,font:axisFont,color:axisColor}, grid:{color:'rgba(0,0,0,.05)'} },
         y2:{ display:false, position:'right', min:0, max:100 },
         // Ver comentario en ropRenderEng — mismo fix de rotación.
         x:{ grid:{display:false}, ticks:{font:axisFont,color:axisColor,maxRotation:0,minRotation:0,autoSkip:false} }

@@ -5663,10 +5663,20 @@ function rcChartRefresh() {
   }
 }
 
-function rcDownloadPNG() {
+// Mismo mecanismo que rcpDownloadPNG (📈 Gráficos Predeterminados) — subir
+// devicePixelRatio solo para la captura en vez de tocar el tamaño CSS, para
+// que la nitidez mejore sin cambiar el tamaño del gráfico ni de la letra
+// (pedido explícito: "la mejora en la cantidad de píxeles y nitidez...
+// necesito que sea implementado en todos los gráficos").
+async function rcDownloadPNG() {
   if(!RC.chart) return;
-  RC.chart.draw();
-  requestAnimationFrame(() => {
+  const prevDpr = RC.chart.options.devicePixelRatio;
+  const needsBump = prevDpr < RCP_EXPORT_DPR;
+  if (needsBump) { RC.chart.options.devicePixelRatio = RCP_EXPORT_DPR; RC.chart.resize(); }
+  await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
+  try {
+    RC.chart.draw();
+    await new Promise(r => requestAnimationFrame(r));
     const canvas = document.getElementById('rc-canvas');
     const tmp = document.createElement('canvas');
     tmp.width  = canvas.width;
@@ -5684,7 +5694,13 @@ function rcDownloadPNG() {
     document.body.appendChild(a);
     a.click();
     document.body.removeChild(a);
-  });
+  } finally {
+    if (needsBump) {
+      RC.chart.options.devicePixelRatio = prevDpr;
+      RC.chart.resize();
+      await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
+    }
+  }
 }
 
 
@@ -8594,7 +8610,15 @@ function rcpGenerate() {
     } else if(seg === '__org__') {
       rawGroups.push({baseLabel:'Organización', rows:meds.flatMap(m=>rcpRowsByMed(m))});
     } else {
-      meds.forEach(m=>{ rawGroups.push({baseLabel: rcpHideMedLabel ? '' : m, rows:rcpRowsByMed(m)}); });
+      // Invertido a propósito: RCP.mediciones viene en orden cronológico
+      // ascendente (la más antigua primero), pero en un gráfico horizontal
+      // Chart.js dibuja la primera fila ARRIBA — así que sin invertir, la
+      // medición más vieja terminaba arriba y la más reciente abajo.
+      // Pedido explícito: "la más reciente arriba... y de ahí que vaya
+      // bajando". No afecta cuando el usuario elige un sort explícito
+      // (N, % Promotores, etc.) — rcpEnpsSort reordena desde cero en esos
+      // casos; esto solo define el orden del sort "default".
+      [...meds].reverse().forEach(m=>{ rawGroups.push({baseLabel: rcpHideMedLabel ? '' : m, rows:rcpRowsByMed(m)}); });
     }
 
     // Enrich groups with n + enps values

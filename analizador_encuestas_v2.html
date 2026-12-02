@@ -9950,6 +9950,14 @@ function rcpCopy4SegText() {
 // fuerza este ancho mínimo SOLO para la captura (igual que ropCaptureFrame
 // en One Page) y se restaura después, sin afectar lo que el usuario ve en
 // su propia pantalla.
+// IMPORTANTE: hay que escalar el ALTO en la misma proporción que el ancho —
+// la primera versión de este fix solo estiraba el ancho a 1600px dejando el
+// alto tal cual (ej. los 460px que el usuario dejó con el slider "Alto"),
+// así que el PNG salía mucho más chato/estirado que lo que se veía en
+// pantalla (reportado con capturas: "no queda nada que ver a como lo
+// requerimos" — comparando el preview en vivo, 900×460, contra el PNG
+// resultante). Manteniendo la proporción, el PNG es más grande/nítido pero
+// se ve IGUAL que el preview, solo más grande.
 const RCP_EXPORT_MIN_W = 1600;
 async function rcpDownloadPNG() {
   // Table mode
@@ -9972,9 +9980,13 @@ async function rcpDownloadPNG() {
 
   const canvasInner = document.getElementById('rcp-canvas-inner');
   const prevWidth = canvasInner ? canvasInner.style.width : null;
-  const needsResize = canvasInner && canvasInner.getBoundingClientRect().width < RCP_EXPORT_MIN_W;
+  const prevHeight = canvasInner ? canvasInner.style.height : null;
+  const curRect = canvasInner ? canvasInner.getBoundingClientRect() : null;
+  const needsResize = curRect && curRect.width < RCP_EXPORT_MIN_W;
   if (needsResize) {
-    canvasInner.style.width = RCP_EXPORT_MIN_W + 'px';
+    const scale = RCP_EXPORT_MIN_W / curRect.width;
+    canvasInner.style.width  = RCP_EXPORT_MIN_W + 'px';
+    canvasInner.style.height = Math.round(curRect.height * scale) + 'px';
     RCP.chart.resize();
   }
   await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
@@ -10001,6 +10013,7 @@ async function rcpDownloadPNG() {
   } finally {
     if (needsResize) {
       canvasInner.style.width = prevWidth;
+      canvasInner.style.height = prevHeight;
       RCP.chart.resize();
       await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
     }

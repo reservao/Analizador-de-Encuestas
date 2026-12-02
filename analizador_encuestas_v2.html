@@ -1436,8 +1436,10 @@ tr:hover td { background: var(--bg); }
           </div>
 
           <!-- ENGAGEMENT -->
-          <!-- Label vertical: col ½ (0–2.5%), filas 2–5 (10–50%) -->
-          <div style="position:absolute;left:0;width:2.5%;top:10%;height:40%;background:#dbeafe;border:1px solid #3b82f6;overflow:hidden">
+          <!-- Label vertical: col ½ (0–2.5%), filas 2–5 (10–50%) — corrido
+               3mm a la derecha a pedido del usuario (0.886% de 3840px de
+               ancho del export = 3mm reales a 11.338px/mm, 16:9 = 338.667mm). -->
+          <div style="position:absolute;left:0.886%;width:2.5%;top:10%;height:40%;background:#dbeafe;border:1px solid #3b82f6;overflow:hidden">
             <svg viewBox="0 0 10 100" style="width:100%;height:100%;display:block" xmlns="http://www.w3.org/2000/svg">
               <text id="rop-lbl-eng" x="5" y="50" text-anchor="middle" dominant-baseline="central" transform="rotate(-90,5,50)" font-size="6.5" font-weight="bold" fill="#1d4ed8" font-family="Arial,sans-serif" letter-spacing="0.8">ENGAGEMENT</text>
             </svg>
@@ -1450,8 +1452,10 @@ tr:hover td { background: var(--bg); }
           <div id="rop-sum-eng" class="rop-summary-row" style="position:absolute;left:5%;width:30%;top:40%;height:10%;display:none;margin:0;border-radius:0;border-top:1px solid #d1fae5;border-left:none;border-right:none;border-bottom:none;padding:0 8px"></div>
 
           <!-- AGOTAMIENTO -->
-          <!-- Label vertical: col ½ (0–2.5%), filas 7–10 (60–100%) -->
-          <div style="position:absolute;left:0;width:2.5%;top:60%;height:40%;background:#ffe4e6;border:1px solid #f87171;overflow:hidden">
+          <!-- Label vertical: col ½ (0–2.5%), filas 7–10 (60–100%) — corrido
+               3mm a la derecha (0.886%) y 2mm hacia arriba (1.05% de
+               2160px de alto = 2mm reales), mismo pedido que ENGAGEMENT. -->
+          <div style="position:absolute;left:0.886%;width:2.5%;top:58.95%;height:40%;background:#ffe4e6;border:1px solid #f87171;overflow:hidden">
             <svg viewBox="0 0 10 100" style="width:100%;height:100%;display:block" xmlns="http://www.w3.org/2000/svg">
               <text id="rop-lbl-agot" x="5" y="50" text-anchor="middle" dominant-baseline="central" transform="rotate(-90,5,50)" font-size="6.5" font-weight="bold" fill="#dc2626" font-family="Arial,sans-serif" letter-spacing="0.8">AGOTAMIENTO</text>
             </svg>
@@ -1461,7 +1465,9 @@ tr:hover td { background: var(--bg); }
             <canvas id="rop-chart-agot" style="width:100%;height:100%"></canvas>
           </div>
           <!-- Resumen: cols 2–7, fila 10 (90–100%) -->
-          <div id="rop-sum-agot" class="rop-summary-row" style="position:absolute;left:5%;width:30%;top:90%;height:10%;display:none;margin:0;border-radius:0;border-top:1px solid #fef3c7;border-left:none;border-right:none;border-bottom:none;padding:0 8px"></div>
+          <!-- Corrido 2mm hacia arriba (1.05%), mismo pedido que el
+               rectángulo de AGOTAMIENTO de arriba. -->
+          <div id="rop-sum-agot" class="rop-summary-row" style="position:absolute;left:5%;width:30%;top:88.95%;height:10%;display:none;margin:0;border-radius:0;border-top:1px solid #fef3c7;border-left:none;border-right:none;border-bottom:none;padding:0 8px"></div>
 
           <!-- RECURSOS Y DEMANDAS -->
           <!-- Header: cols 9–20 (40–100%), filas 2–2.5 (10–15%) -->

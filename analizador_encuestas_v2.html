@@ -9958,24 +9958,21 @@ function rcpCopy4SegText() {
 }
 
 // Ancho CSS mínimo garantizado al exportar un gráfico de RCP a PNG — el
-// ancho real del canvas en pantalla (rcp-canvas-inner) depende de cuántos
-// bares tenga el gráfico Y de qué tan angosta esté la ventana/el panel en
-// ese momento (ver useW = Math.max(600, nBars*80, containerW) en
-// rcpGenerate), así que si se descarga con la ventana angosta, el PNG
-// hereda esa resolución chica y se ve pixelado al proyectarlo grande
-// (reportado: "al compartir pantalla en grande se ven pixeleados"). Se
-// fuerza este ancho mínimo SOLO para la captura (igual que ropCaptureFrame
-// en One Page) y se restaura después, sin afectar lo que el usuario ve en
-// su propia pantalla.
-// IMPORTANTE: hay que escalar el ALTO en la misma proporción que el ancho —
-// la primera versión de este fix solo estiraba el ancho a 1600px dejando el
-// alto tal cual (ej. los 460px que el usuario dejó con el slider "Alto"),
-// así que el PNG salía mucho más chato/estirado que lo que se veía en
-// pantalla (reportado con capturas: "no queda nada que ver a como lo
-// requerimos" — comparando el preview en vivo, 900×460, contra el PNG
-// resultante). Manteniendo la proporción, el PNG es más grande/nítido pero
-// se ve IGUAL que el preview, solo más grande.
-const RCP_EXPORT_MIN_W = 1600;
+// densidad de píxeles (NO el tamaño CSS — ni del gráfico ni de la letra,
+// eso tiene que quedar idéntico a lo que se ve en pantalla) que se usa
+// SOLO para la captura del PNG. Chart.js ya reescala el canvas interno por
+// devicePixelRatio sin tocar el tamaño CSS ni el de las fuentes (son px
+// fijos relativos al layout, no a la resolución) — por eso es la forma
+// correcta de ganar nitidez/cantidad de píxeles sin que el gráfico ni el
+// texto cambien de tamaño aparente.
+// Intento anterior (equivocado): forzar un ancho CSS mínimo (900→1600px)
+// antes de capturar. Eso SÍ aumentaba los píxeles, pero como las fuentes
+// son px fijos, al agrandar el canvas CSS el texto quedaba proporcionalmente
+// más chico que antes — reportado con captura: "el texto aparece
+// extremadamente pequeño... necesito ajustar la nitidez y cantidad de
+// píxeles, no el tamaño del gráfico ni de la letra". Devuelto a devicePixelRatio
+// puro, sin tocar canvasInner.style.width/height en absoluto.
+const RCP_EXPORT_DPR = 6;
 async function rcpDownloadPNG() {
   // Table mode
   const tableWrap = document.getElementById('rcp-table-wrap');
@@ -9995,15 +9992,10 @@ async function rcpDownloadPNG() {
   const canvas = document.getElementById('rcp-canvas');
   if (!canvas) { alert('No hay gráfico activo.'); return; }
 
-  const canvasInner = document.getElementById('rcp-canvas-inner');
-  const prevWidth = canvasInner ? canvasInner.style.width : null;
-  const prevHeight = canvasInner ? canvasInner.style.height : null;
-  const curRect = canvasInner ? canvasInner.getBoundingClientRect() : null;
-  const needsResize = curRect && curRect.width < RCP_EXPORT_MIN_W;
-  if (needsResize) {
-    const scale = RCP_EXPORT_MIN_W / curRect.width;
-    canvasInner.style.width  = RCP_EXPORT_MIN_W + 'px';
-    canvasInner.style.height = Math.round(curRect.height * scale) + 'px';
+  const prevDpr = RCP.chart.options.devicePixelRatio;
+  const needsBump = prevDpr < RCP_EXPORT_DPR;
+  if (needsBump) {
+    RCP.chart.options.devicePixelRatio = RCP_EXPORT_DPR;
     RCP.chart.resize();
   }
   await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
@@ -10028,9 +10020,8 @@ async function rcpDownloadPNG() {
     a.click();
     document.body.removeChild(a);
   } finally {
-    if (needsResize) {
-      canvasInner.style.width = prevWidth;
-      canvasInner.style.height = prevHeight;
+    if (needsBump) {
+      RCP.chart.options.devicePixelRatio = prevDpr;
       RCP.chart.resize();
       await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
     }

@@ -1470,12 +1470,16 @@ tr:hover td { background: var(--bg); }
           <div id="rop-sum-agot" class="rop-summary-row" style="position:absolute;left:5%;width:30%;top:88.95%;height:10%;display:none;margin:0;border-radius:0;border-top:1px solid #fef3c7;border-left:none;border-right:none;border-bottom:none;padding:0 8px"></div>
 
           <!-- RECURSOS Y DEMANDAS -->
-          <!-- Header: cols 9–20 (40–100%), filas 2–2.5 (10–15%) -->
-          <div style="position:absolute;left:40%;width:60%;top:10%;height:5%;background:#1e293b;display:flex;align-items:center;justify-content:center">
+          <!-- Header: cols 9–20 (40–100%), filas 2–2.5 (10–15%) — acortado
+               3mm desde la derecha (0.886% del ancho del export), SIN mover
+               el borde izquierdo, a pedido del usuario. -->
+          <div style="position:absolute;left:40%;width:59.114%;top:10%;height:5%;background:#1e293b;display:flex;align-items:center;justify-content:center">
             <span style="font-size:10px;font-weight:700;color:#fff;letter-spacing:.08em">RECURSOS Y DEMANDAS</span>
           </div>
-          <!-- Gráfico: cols 9–20 (40–100%), filas 2.5–6 (15–60%) -->
-          <div style="position:absolute;left:40%;width:60%;top:15%;height:45%">
+          <!-- Gráfico: cols 9–20 (40–100%), filas 2.5–6 (15–60%) — mismo
+               acortado de 3mm desde la derecha que el header, para que
+               sigan alineados. -->
+          <div style="position:absolute;left:40%;width:59.114%;top:15%;height:45%">
             <canvas id="rop-chart-rd" style="width:100%;height:100%"></canvas>
           </div>
 

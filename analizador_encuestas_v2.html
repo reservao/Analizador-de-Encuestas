@@ -1138,6 +1138,15 @@ tr:hover td { background: var(--bg); }
           </div>
           <div id="rcp-sheetpicker" style="display:none"></div>
           <div id="rcp-healthcheck" style="display:none"></div>
+          <div class="card" style="margin-bottom:1rem;display:flex;align-items:center;gap:10px;flex-wrap:wrap">
+            <span class="slbl" style="margin:0">Modo de visualización</span>
+            <select id="rcp-favor-global" onchange="rcpSetFavorGlobal(this.value)"
+              style="padding:6px 9px;font-size:13px;border:1px solid var(--border);border-radius:var(--radius-sm);background:var(--surface);color:var(--text)">
+              <option value="promedio">Promedio</option>
+              <option value="favorabilidad">% Favorabilidad</option>
+            </select>
+            <span style="font-size:11px;color:var(--text2)">Para todos los gráficos — cada dimensión se puede pisar individualmente arriba, en "Columnas detectadas".</span>
+          </div>
           <div class="slbl" style="margin-top:0">Selecciona el gráfico a generar</div>
           <div id="rcp-cards" style="display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-bottom:1rem"></div>
         </div>
@@ -6193,6 +6202,34 @@ function rcpDimMean(rows, dimCol, itemCols) {
   var vals = (itemCols||[]).map(function(c){ return rcpMean(rows,c); }).filter(function(v){ return v!==null; });
   return vals.length ? +(vals.reduce(function(a,b){return a+b;},0)/vals.length).toFixed(2) : null;
 }
+// Mismo árbol de resolución que rcpDimMean (override por nombre → columna
+// literal → ítems), pero en vez de promediar calcula % Favorabilidad —
+// OPCIÓN A confirmada con el usuario: junta TODAS las respuestas
+// individuales (persona × pregunta) en una sola bolsa y calcula qué % cae
+// en el tramo favorable de rFavorRange (mismos cortes que Tablas Excel, ver
+// rFavorRange/R_FAVOR_NEGATIVAS, reutilizados tal cual acá).
+function rcpDimFavorPct(rows, dimCol, itemCols) {
+  const nombre = rcpDimColToNombre(dimCol) || dimCol;
+  const { lo, hi } = rFavorRange(nombre);
+  const pctOf = (vals) => vals.length ? +(vals.filter(v => v >= lo && v <= hi).length / vals.length * 100).toFixed(1) : null;
+  if (RCP.colOverrides && Object.prototype.hasOwnProperty.call(RCP.colOverrides, nombre)) {
+    const forced = RCP.colOverrides[nombre];
+    if (!forced) return null;
+    const idx = RCP.headers.indexOf(forced);
+    if (idx < 0) return null;
+    return pctOf(rows.map(r => parseFloat(r[idx])).filter(v => !isNaN(v)));
+  }
+  const idx0 = rcpColIdxFuzzy(dimCol);
+  if (idx0 >= 0) {
+    const vals = rows.map(r => parseFloat(r[idx0])).filter(v => !isNaN(v));
+    if (vals.length) return pctOf(vals);
+  }
+  const idxs = (itemCols || []).map(c => rcpColIdxFuzzy(c)).filter(i => i >= 0);
+  if (!idxs.length) return null;
+  const allVals = [];
+  for (const r of rows) for (const i of idxs) { const v = parseFloat(r[i]); if (!isNaN(v)) allVals.push(v); }
+  return pctOf(allVals);
+}
 
 // Mapa col -> [[código,texto],...] armado una sola vez desde R_DIMS (mismos
 // ítems que usa rDimMean en Tablas Excel) — usado por rcpColMean.
@@ -6226,6 +6263,41 @@ function rcpItemsByCol(col) {
 // esos commits — reportado: "hay dimensiones que no se ven").
 function rcpColMean(rows, col) {
   return rcpDimMean(rows, col, rcpItemsByCol(col).map(function(p) { return p[0]; }));
+}
+function rcpColFavorPct(rows, col) {
+  return rcpDimFavorPct(rows, col, rcpItemsByCol(col).map(function(p) { return p[0]; }));
+}
+// Modo de visualización (Promedio / % Favorabilidad) para Gráficos — mismo
+// patrón de 2 niveles que Tablas Excel: un switch global (RCP_FAVOR_MODE.global)
+// y un override puntual por dimensión (perDim, clave = nombre — el mismo
+// select que ya vive en "Columnas detectadas"). A diferencia de Tablas Excel
+// (que solo genera al tocar el botón), acá si hay un gráfico abierto se
+// regenera al toque para que el cambio se vea en vivo.
+let RCP_FAVOR_MODE = { global: 'promedio', perDim: {} };
+function rcpFavorModeFor(nombre) {
+  return RCP_FAVOR_MODE.perDim[nombre] || RCP_FAVOR_MODE.global;
+}
+function rcpSetFavorGlobal(mode) {
+  RCP_FAVOR_MODE.global = mode;
+  rcpRenderHealthCheck('RCP');
+  if (RCP.currentDef) rcpGenerate();
+}
+function rcpSetFavorPerDim(nombre, mode) {
+  if (mode) RCP_FAVOR_MODE.perDim[nombre] = mode; else delete RCP_FAVOR_MODE.perDim[nombre];
+  rcpRenderHealthCheck('RCP');
+  if (RCP.currentDef) rcpGenerate();
+}
+// Wrappers mode-aware — reemplazan a rcpDimMean/rcpColMean en los lugares
+// donde el valor se MUESTRA en el gráfico (no en chequeos de disponibilidad,
+// que siguen usando rcpColMean a secas — da lo mismo que esté disponible la
+// dimensión, sea cual sea el modo).
+function rcpDimValue(rows, dimCol, itemCols, nombre) {
+  const mode = rcpFavorModeFor(nombre || rcpDimColToNombre(dimCol) || dimCol);
+  return mode === 'favorabilidad' ? rcpDimFavorPct(rows, dimCol, itemCols) : rcpDimMean(rows, dimCol, itemCols);
+}
+function rcpColValue(rows, col) {
+  const mode = rcpFavorModeFor(rcpDimColToNombre(col) || col);
+  return mode === 'favorabilidad' ? rcpColFavorPct(rows, col) : rcpColMean(rows, col);
 }
 // Valor POR PERSONA (no el promedio del grupo como rcpColMean) de una
 // dimensión — con el mismo override por nombre y fallback a ítems. Se usa
@@ -6781,7 +6853,7 @@ function rcpGetBenchLines(mainCol, itemsMap) {
     } else if(type.startsWith('med:')) {
       const med = type.replace('med:','');
       const rows = rcpRowsByMed(med);
-      value = rcpDimMean(rows, mainCol, itemsMap[mainCol]||[]);
+      value = rcpDimValue(rows, mainCol, itemsMap[mainCol]||[]);
       label = labelEl?.value || 'Promedio '+med;
     } else if(type.startsWith('seg:')) {
       // seg:ColName::SegValue
@@ -6790,7 +6862,7 @@ function rcpGetBenchLines(mainCol, itemsMap) {
       const colIdx = RCP.headers.indexOf(colName);
       if(colIdx >= 0) {
         const rows = RCP.rows.filter(r=>String(r[colIdx]||'').trim()===segVal);
-        value = rcpDimMean(rows, mainCol, itemsMap[mainCol]||[]);
+        value = rcpDimValue(rows, mainCol, itemsMap[mainCol]||[]);
       }
       label = labelEl?.value || (colName+': '+segVal);
     }
@@ -7568,14 +7640,18 @@ function rcpRenderHealthCheck(moduleTag) {
         ${headers.map(h => `<option value="${escHtml(h)}" ${overrides[dim.nombre] === h ? 'selected' : ''}>${escHtml(h)}</option>`).join('')}
       </select>` : '';
     // Promedio / % Favorabilidad por dimensión — pisa el modo global (ver
-    // rSetFavorGlobal/el selector arriba de la tabla) solo para esta
-    // dimensión puntual. Por ahora solo en Tablas Excel (paso 1 del pedido).
-    const favorHtml = (reg.editable && moduleTag === 'R') ? `
-      <select onchange="rSetFavorPerDim('${escJsAttr(dim.nombre)}', this.value)"
+    // rSetFavorGlobal/rcpSetFavorGlobal, el selector arriba de la tabla/
+    // gráfico) solo para esta dimensión puntual. Paso 1 = Tablas Excel
+    // ('R'), paso 2 = Gráficos ('RCP') — cada módulo tiene su propio estado
+    // (R_FAVOR_MODE / RCP_FAVOR_MODE), no se comparten entre sí.
+    const favorState = moduleTag === 'R' ? R_FAVOR_MODE : moduleTag === 'RCP' ? RCP_FAVOR_MODE : null;
+    const favorSetFn = moduleTag === 'R' ? 'rSetFavorPerDim' : 'rcpSetFavorPerDim';
+    const favorHtml = (reg.editable && favorState) ? `
+      <select onchange="${favorSetFn}('${escJsAttr(dim.nombre)}', this.value)"
         style="font-size:11px;padding:3px 6px;border:1px solid var(--border);border-radius:6px;background:var(--surface);color:var(--text)">
-        <option value="">— global (${R_FAVOR_MODE.global === 'favorabilidad' ? '% Favorabilidad' : 'Promedio'}) —</option>
-        <option value="promedio" ${R_FAVOR_MODE.perDim[dim.nombre] === 'promedio' ? 'selected' : ''}>Promedio</option>
-        <option value="favorabilidad" ${R_FAVOR_MODE.perDim[dim.nombre] === 'favorabilidad' ? 'selected' : ''}>% Favorabilidad</option>
+        <option value="">— global (${favorState.global === 'favorabilidad' ? '% Favorabilidad' : 'Promedio'}) —</option>
+        <option value="promedio" ${favorState.perDim[dim.nombre] === 'promedio' ? 'selected' : ''}>Promedio</option>
+        <option value="favorabilidad" ${favorState.perDim[dim.nombre] === 'favorabilidad' ? 'selected' : ''}>% Favorabilidad</option>
       </select>` : '';
 
     return `<details style="border-bottom:1px solid var(--border);padding:4px 0">
@@ -7715,9 +7791,13 @@ function rcpGenerate() {
     const barBot   = isEng ? 'rgba(27,63,110,0.78)' : 'rgba(168,68,43,0.78)';
     const dotColor = isEng ? '#0F2A4D' : '#6E2916';
     const dotGlow  = isEng ? 'rgba(27,63,110,0.10)' : 'rgba(168,68,43,0.10)';
-    const yMin     = isEng ? 0 : 1;
-    const yMax     = isEng ? 6 : 4;
     const label    = isEng ? 'Engagement' : 'Agotamiento';
+    const favorMode = rcpFavorModeFor(label) === 'favorabilidad';
+    // En modo % Favorabilidad el valor ya no es un promedio en la escala
+    // propia de la dimensión (0-6 / 1-4) sino un porcentaje 0-100 — el eje
+    // tiene que seguirlo, si no las barras quedan desproporcionadas.
+    const yMin     = favorMode ? 0 : (isEng ? 0 : 1);
+    const yMax     = favorMode ? 100 : (isEng ? 6 : 4);
 
     const itemsMap = {
       'WORK_ENGAGEMENT': ['WE1','WE2','WE3','WE4','WE5','WE6','WE7','WE8','WE9'],
@@ -7781,7 +7861,7 @@ function rcpGenerate() {
       const tempN = pairs.map(p=>p.g.length);
       const tempVal = pairs.map((p,i)=>{
         if(nmin>0 && p.g.length<nmin) return null;
-        return rcpDimMean(p.g, mainCol, itemsMap[mainCol]||[]);
+        return rcpDimValue(p.g, mainCol, itemsMap[mainCol]||[], label);
       });
       const items = pairs.map((p,i)=>({label:p.l, n:tempN[i], val:tempVal[i]||0, g:p.g}));
       const sorted = rcpSortBar(items, sortVal);
@@ -7794,7 +7874,7 @@ function rcpGenerate() {
     // Compute avg values
     const avgVals = chartRowGroups.map((rows, i) => {
       if(nmin > 0 && rows.length < nmin) return null;
-      return rcpDimMean(rows, mainCol, itemsMap[mainCol]||[]);
+      return rcpDimValue(rows, mainCol, itemsMap[mainCol]||[], label);
     });
 
     // Compute binary % — chartRowGroups ya viene filtrado arriba a solo respondentes
@@ -7867,10 +7947,16 @@ function rcpGenerate() {
             label: ctx => {
               const n = nPerGroup[ctx.dataIndex];
               const v = ctx.raw;
-              return v !== null ? label+': '+v?.toFixed(2)+' | Alto '+label+': '+(binaryPct[ctx.dataIndex]||'—')+'% (N='+n+')' : 'N='+n+' (bajo mínimo)';
+              if (v === null) return 'N='+n+' (bajo mínimo)';
+              // En modo % Favorabilidad no se muestra "Alto X" — es otra
+              // métrica (otro umbral) y mezclarla con favorabilidad en el
+              // mismo tooltip genera confusión (igual que en Tablas Excel).
+              return favorMode
+                ? '% Favorabilidad '+label+': '+v.toFixed(1)+'% (N='+n+')'
+                : label+': '+v.toFixed(2)+' | Alto '+label+': '+(binaryPct[ctx.dataIndex]||'—')+'% (N='+n+')';
             }
           }},
-          rcpFloatingDot: { binaryPct, dotColor, dotGlow, isEng, nPerGroup }
+          rcpFloatingDot: { binaryPct, dotColor, dotGlow, isEng, nPerGroup, favorMode }
         },
         scales: {
           x: {
@@ -7897,9 +7983,10 @@ function rcpGenerate() {
           y: {
             min: yMin, max: yMax,
             grid: { display:false }, border: { display:false },
-            ticks: { font:{size:rcpFsAxis(10)}, color:'#333', stepSize: isEng ? 1 : 0.5 }
+            ticks: { font:{size:rcpFsAxis(10)}, color:'#333', stepSize: favorMode ? 20 : (isEng ? 1 : 0.5), callback: v => favorMode ? v+'%' : v }
           },
           y2: {
+            display: !favorMode,
             position: 'right', min: 0, max: 100,
             grid: { drawOnChartArea: false }, border: { display:false },
             ticks: { font:{size:rcpFsAxis(10)}, color: dotColor, callback: v => v+'%', stepSize: 20 }
@@ -7935,8 +8022,11 @@ function rcpGenerate() {
               ctx.textAlign = 'center'; ctx.textBaseline = 'top';
               ctx.fillText('N='+n, bx, chartArea.bottom + 8);
             }
-            // Value label inside bar
-            var barBottom = yScale.getPixelForValue(plugin.isEng ? 0 : 1);
+            // Value label inside bar — yScale.min (no un 0/1 fijo por
+            // dimensión) para que siga funcionando igual en modo %
+            // Favorabilidad, donde el piso del eje es siempre 0 pero la
+            // escala completa es 0-100, no 0-6/1-4.
+            var barBottom = yScale.getPixelForValue(yScale.min);
             if(val === null || val === undefined) {
               ctx.save();
               ctx.font = 'italic '+rcpFsValue(9)+'px "DM Sans", sans-serif';
@@ -7950,18 +8040,22 @@ function rcpGenerate() {
             }
             var barTopY   = bar.y;
             var barHeight = barBottom - barTopY;
+            var valText = plugin.favorMode ? val.toFixed(1)+'%' : val.toFixed(2);
             ctx.font = '600 '+valFontSize+'px "DM Sans", sans-serif';
             ctx.textAlign = 'center';
             if(barHeight > 25) {
               ctx.fillStyle = 'rgba(255,255,255,0.92)';
               ctx.textBaseline = 'bottom';
-              ctx.fillText(val.toFixed(2), bx, barBottom - 5);
+              ctx.fillText(valText, bx, barBottom - 5);
             } else {
               ctx.fillStyle = plugin.dotColor;
               ctx.textBaseline = 'bottom';
-              ctx.fillText(val.toFixed(2), bx, barTopY - 2);
+              ctx.fillText(valText, bx, barTopY - 2);
             }
-            if(pct === null || pct === undefined || !y2Scale) continue;
+            // El pill de "Alto Engagement/Agotamiento" es otro umbral —
+            // mezclarlo con % Favorabilidad en la misma barra confunde
+            // (mismo motivo que ocultarlo en Tablas Excel).
+            if(plugin.favorMode || pct === null || pct === undefined || !y2Scale) continue;
             // Pill: proportional on y2, floor at 20% (never overlaps score label), clamped inside bar
             var rawCY  = y2Scale.getPixelForValue(parseFloat(pct));
             var floorY = y2Scale.getPixelForValue(20);
@@ -8194,7 +8288,7 @@ function rcpGenerate() {
     if (sortRd !== 'default') {
       const baseRows = rcpRowsByMed(med);
       const rdItems = dims.map(d => {
-        const v = rcpColMean(baseRows, d.col);
+        const v = rcpColValue(baseRows, d.col);
         return { label:d.label, val:v ?? 0, n:baseRows.length, _d:d };
       });
       dims = rcpSortBar(rdItems, sortRd).map(x=>x._d);
@@ -8225,7 +8319,7 @@ function rcpGenerate() {
     // dentro de "datasets" es lo que define la posición izquierda→derecha en cada grupo.
     const mainDataset = {
       label: mainLabel,
-      data: dims.map(d=>{ const v=rcpColMean(mainRows,d.col); return v!==null?+v.toFixed(3):null; }),
+      data: dims.map(d=>{ const v=rcpColValue(mainRows,d.col); return v!==null?+v.toFixed(3):null; }),
       backgroundColor: barBg, borderColor: barBorder, borderWidth: 0,
       borderRadius: {topLeft:6,topRight:6,bottomLeft:0,bottomRight:0}, borderSkipped: false,
       categoryPercentage: 0.85, barPercentage: hasComp ? 1.0 : 0.75, order: 3,
@@ -8243,7 +8337,7 @@ function rcpGenerate() {
       const compLabel = compSegVal ? (compSeg+': '+compSegVal+' ('+compMed+')') : compMed;
       datasets.push({
         label: compLabel,
-        data: dims.map(d=>{ const v=rcpColMean(compRows,d.col); return v!==null?+v.toFixed(3):null; }),
+        data: dims.map(d=>{ const v=rcpColValue(compRows,d.col); return v!==null?+v.toFixed(3):null; }),
         backgroundColor: 'rgba(170,170,170,0.65)', borderColor: 'rgba(130,130,130,0.8)',
         borderWidth: 0, borderRadius: {topLeft:4,topRight:4,bottomLeft:0,bottomRight:0},
         borderSkipped: false, categoryPercentage: 0.85, barPercentage: 1.0, order: 2,
@@ -8289,7 +8383,7 @@ function rcpGenerate() {
         }
       }
       if(lineRows && lineRows.length > 0) {
-        const lineData = dims.map(d=>{ const v=rcpColMean(lineRows,d.col); return v!==null?+v.toFixed(3):null; });
+        const lineData = dims.map(d=>{ const v=rcpColValue(lineRows,d.col); return v!==null?+v.toFixed(3):null; });
         if(lineData.some(v=>v!==null)) {
           // Convert hex color to rgba for fill
           const r=parseInt(color.slice(1,3),16), g=parseInt(color.slice(3,5),16), b=parseInt(color.slice(5,7),16);
@@ -8948,15 +9042,15 @@ function rcpGenerate() {
 
     if(sortOC !== 'default') {
       const ocItems = ocDims.map(d => {
-        const v = rcpColMean(optimoRows, d.col);
+        const v = rcpColValue(optimoRows, d.col);
         return { label:d.label, val:v!==null?v:0, n:optimoRows.length, _d:d };
       });
       ocDims = rcpSortBar(ocItems, sortOC).map(x=>x._d);
     }
 
     const ocLabels = ocDims.map(d => d.label);
-    const ocOptData  = ocDims.map(d => { const v=rcpColMean(optimoRows,d.col);  return v!==null?+v.toFixed(3):null; });
-    const ocCritData = ocDims.map(d => { const v=rcpColMean(criticoRows,d.col); return v!==null?+v.toFixed(3):null; });
+    const ocOptData  = ocDims.map(d => { const v=rcpColValue(optimoRows,d.col);  return v!==null?+v.toFixed(3):null; });
+    const ocCritData = ocDims.map(d => { const v=rcpColValue(criticoRows,d.col); return v!==null?+v.toFixed(3):null; });
 
     const ocDatasets = [
       {
@@ -9270,7 +9364,7 @@ Total: N=${q4s.n}`;
       const ok = !nminRd4s || s.rows.length >= nminRd4s;
       return {
         label: `${s.label} (N=${s.rows.length})`,
-        data: ok ? dimsRd4s.map(d => { const v = rcpColMean(s.rows, d.col); return v!==null ? +v.toFixed(2) : null; }) : dimsRd4s.map(()=>null),
+        data: ok ? dimsRd4s.map(d => { const v = rcpColValue(s.rows, d.col); return v!==null ? +v.toFixed(2) : null; }) : dimsRd4s.map(()=>null),
         borderColor: s.color, backgroundColor: 'transparent',
         pointBackgroundColor: s.color, borderWidth: 2.5, tension: 0.3, pointRadius: 4,
         spanGaps: true,
@@ -9557,7 +9651,7 @@ Total: N=${q4s.n}`;
     // ── Compute metrics for a row subset ──────────────────────────────────
     function demRowMetrics(rows) {
       if(!rows.length) return null;
-      const dimVals = demDims.map(d=>{ const v=rcpColMean(rows,d.col); return v!==null?+v.toFixed(2):null; });
+      const dimVals = demDims.map(d=>{ const v=rcpColValue(rows,d.col); return v!==null?+v.toFixed(2):null; });
       const eVals = rows.map(r=>parseFloat(r[engMedIdx])).filter(v=>!isNaN(v));
       const aVals = rows.map(r=>parseFloat(r[agoMedIdx])).filter(v=>!isNaN(v));
       const engMean = eVals.length ? +(eVals.reduce((s,v)=>s+v)/eVals.length).toFixed(2) : null;

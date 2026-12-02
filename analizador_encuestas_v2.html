@@ -7603,6 +7603,17 @@ function rcpRenderHealthCheck(moduleTag) {
   if (!reg) return;
   const container = document.getElementById(reg.containerId);
   if (!container) return;
+  // Reportado: "al ajustar una [dimensión], se cierra ese menú... al editar
+  // una segunda, se vuelve a contraer" — este panel se reconstruye entero
+  // (innerHTML) cada vez que se cambia un override o el modo de
+  // favorabilidad, así que los <details> abiertos volvían siempre a su
+  // estado inicial (cerrado). Se guarda qué dimensiones estaban abiertas
+  // ANTES de reconstruir (por data-dim, no por posición — el orden no
+  // cambia acá, pero por las dudas) y se restauran después.
+  const openDims = new Set(
+    Array.from(container.querySelectorAll('details[data-dim][open]')).map(d => d.dataset.dim)
+  );
+  const outerWasOpen = !!container.querySelector('details[data-outer][open]');
   const obj = rcpHealthModuleObj(moduleTag);
   if (!obj || !obj.headers || !obj.headers.length) { container.innerHTML = ''; container.style.display = 'none'; return; }
   const headers = obj.headers, rows = obj.rows, overrides = obj.colOverrides || {};
@@ -7654,7 +7665,7 @@ function rcpRenderHealthCheck(moduleTag) {
         <option value="favorabilidad" ${favorState.perDim[dim.nombre] === 'favorabilidad' ? 'selected' : ''}>% Favorabilidad</option>
       </select>` : '';
 
-    return `<details style="border-bottom:1px solid var(--border);padding:4px 0">
+    return `<details data-dim="${escJsAttr(dim.nombre)}" style="border-bottom:1px solid var(--border);padding:4px 0">
       <summary style="cursor:pointer;display:flex;align-items:center;gap:10px;font-size:12px;flex-wrap:wrap">
         <span style="color:${iconColor};width:14px;flex-shrink:0">${icon}</span>
         <span style="flex:0 0 190px">${escHtml(dim.nombre)}</span>
@@ -7686,7 +7697,7 @@ function rcpRenderHealthCheck(moduleTag) {
           <option value="">— automático —</option>
           ${headers.map(h => `<option value="${escHtml(h)}" ${overrides[key] === h ? 'selected' : ''}>${escHtml(h)}</option>`).join('')}
         </select>` : '';
-      return `<details style="border-bottom:1px solid var(--border);padding:4px 0">
+      return `<details data-dim="${escJsAttr(label)}" style="border-bottom:1px solid var(--border);padding:4px 0">
         <summary style="cursor:pointer;display:flex;align-items:center;gap:10px;font-size:12px;flex-wrap:wrap">
           <span style="color:${color};width:14px;flex-shrink:0">${icon}</span>
           <span style="flex:0 0 190px">${escHtml(label)}</span>
@@ -7703,11 +7714,17 @@ function rcpRenderHealthCheck(moduleTag) {
     <div style="display:flex;align-items:center;gap:8px;font-size:13px;font-weight:600;color:${allOk ? '#2E7D32' : '#B23B2E'}">
       ${allOk ? '✅' : '🛑'} ${escHtml(bannerText)}
     </div>
-    <details style="margin-top:8px">
+    <details data-outer="1" ${outerWasOpen ? 'open' : ''} style="margin-top:8px">
       <summary style="cursor:pointer;font-size:12px;color:var(--text2)">Ver detalle de las 14 dimensiones${reg.editable ? ' (y corregir si hace falta)' : ''}</summary>
       <div style="margin-top:8px">${rowsHtml}${flagRowsHtml}</div>
     </details>
   </div>`;
+  // Restaurar qué dimensiones puntuales quedaron abiertas (ver openDims más
+  // arriba) — sin esto, cada cambio de override/modo colapsaba TODO de
+  // nuevo y había que volver a abrir fila por fila.
+  container.querySelectorAll('details[data-dim]').forEach(d => {
+    if (openDims.has(d.dataset.dim)) d.open = true;
+  });
 }
 
 // Tablas Excel y Gráficos Predeterminados comparten resolveColIdx con

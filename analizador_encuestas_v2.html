@@ -9807,8 +9807,14 @@ Total: N=${q4s.n}`;
 
       // Vertical label for first row of each group
       let firstCell='';
-      if(di===0) firstCell=`<td rowspan="${recursoCount}" style="background:#1B3F6E;color:#fff;font-size:10px;font-weight:700;letter-spacing:1px;writing-mode:vertical-rl;text-orientation:mixed;text-align:center;padding:4px 3px;width:20px">RECURSOS</td>`;
-      else if(di===recursoCount) firstCell=`<td rowspan="${demandaCount}" style="background:#8D4A00;color:#fff;font-size:10px;font-weight:700;letter-spacing:1px;writing-mode:vertical-rl;text-orientation:mixed;text-align:center;padding:4px 3px;width:20px">DEMANDAS</td>`;
+      // Texto vertical con "transform:rotate()" sobre un div posicionado en vez de
+      // "writing-mode:vertical-rl" — html2canvas (usado para exportar esta tabla a
+      // PNG en rcpCaptureTablePNG) no soporta writing-mode y deja las letras
+      // montadas/deformadas unas sobre otras (reportado: "está escrito mal"). El
+      // rotate normal sí lo renderiza bien porque es texto horizontal común al que
+      // solo se le aplica una transformación 2D.
+      if(di===0) firstCell=`<td rowspan="${recursoCount}" style="background:#1B3F6E;padding:0;width:20px;position:relative"><div style="position:absolute;top:50%;left:50%;transform:translate(-50%,-50%) rotate(-90deg);white-space:nowrap;color:#fff;font-size:10px;font-weight:700;letter-spacing:1px">RECURSOS</div></td>`;
+      else if(di===recursoCount) firstCell=`<td rowspan="${demandaCount}" style="background:#8D4A00;padding:0;width:20px;position:relative"><div style="position:absolute;top:50%;left:50%;transform:translate(-50%,-50%) rotate(-90deg);white-space:nowrap;color:#fff;font-size:10px;font-weight:700;letter-spacing:1px">DEMANDAS</div></td>`;
 
       tbody+=`<tr class="${rowClass}">${firstCell}<td style="text-align:left;padding-left:10px">${dim.label}</td>`;
       colVals.forEach((v,ci)=>{

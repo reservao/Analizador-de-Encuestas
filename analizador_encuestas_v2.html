@@ -1471,8 +1471,15 @@ tr:hover td { background: var(--bg); }
               <text id="rop-lbl-agot" x="5" y="50" text-anchor="middle" dominant-baseline="central" transform="rotate(-90,5,50)" font-size="6.5" font-weight="bold" fill="#dc2626" font-family="Arial,sans-serif" letter-spacing="0.8">AGOTAMIENTO</text>
             </svg>
           </div>
-          <!-- Gráfico: cols 2–7 (5–35%), filas 7–9 (60–90%) -->
-          <div style="position:absolute;left:5%;width:30%;top:60%;height:30%">
+          <!-- Gráfico: cols 2–7 (5–35%), filas 7–9 (60–88.95%) — altura
+               recortada de 30% a 28.95% para que el borde inferior quede
+               exactamente donde empieza el cuadro de resumen de abajo
+               (top:88.95%, corrido 2mm hacia arriba a pedido del usuario).
+               Antes terminaba en 90% y el resumen arrancaba en 88.95%: esa
+               franja de 1.05% quedaba pisada por ambos (el N=/nombre de
+               medición del eje X del gráfico chocaba con "Promedio
+               Organizacional" — reportado con captura). -->
+          <div style="position:absolute;left:5%;width:30%;top:60%;height:28.95%">
             <canvas id="rop-chart-agot" style="width:100%;height:100%"></canvas>
           </div>
           <!-- Resumen: cols 2–7, fila 10 (90–100%) -->

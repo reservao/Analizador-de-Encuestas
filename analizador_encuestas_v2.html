@@ -7494,9 +7494,14 @@ function rcpSetColOverride(key, value) {
 // detectada se ve y se corrige en el mismo lugar para los 3 módulos.
 function rcpHealthCheckDim(dim, headers, rows, overrides) {
   const items = (dim.items || []).concat((dim.sub || []).flatMap(s => s.items));
+  // Pasa `overrides` real (no {}) para que el panel refleje el override por
+  // ítem que el usuario haya puesto (ver itemOverrideSel en
+  // rcpRenderHealthCheck) — antes siempre mostraba la detección automática
+  // aunque hubiera un override vigente, porque este chequeo ignoraba
+  // colOverrides por completo para ítems individuales.
   const itemResults = items.map(([code, text]) => {
-    let idx = resolveColIdx(headers, code, {}, rows);
-    if (idx < 0 && text) idx = resolveColIdx(headers, text, {}, rows);
+    let idx = resolveColIdx(headers, code, overrides || {}, rows);
+    if (idx < 0 && text) idx = resolveColIdx(headers, text, overrides || {}, rows);
     return { code, text, found: idx >= 0, colName: idx >= 0 ? headers[idx] : null };
   });
   const override = overrides && overrides[dim.nombre];
@@ -7678,13 +7683,29 @@ function rcpRenderHealthCheck(moduleTag) {
     else if (r.partial) detail = `<span style="color:#B8860B">solo ${r.foundItems} de ${r.totalItems} ítems encontrados</span>`;
     else detail = `<span style="color:#B23B2E">no encontrada</span>`;
 
+    // Override por ítem individual (clave = código corto, ej. 'WE1') — antes
+    // este panel solo dejaba corregir la columna de la DIMENSIÓN completa;
+    // si lo que estaba mal detectado era un ítem puntual (ej. una pregunta
+    // enganchando la columna de otra por el fuzzy match de resolveColIdx), no
+    // había forma de corregirlo sin tocar el Excel de origen — reportado:
+    // "está calculando mal, usando una pregunta como dimensión o viceversa".
+    // Mismo mecanismo que ya usa ROP (ropHealthSetOverride): resolveColIdx ya
+    // revisa overrides[code] con prioridad absoluta (ver rItemIdx/rMeanItem),
+    // así que solo hacía falta exponer el selector acá.
     const itemsDetailRows = r.itemResults.map(it => {
       const iIcon = it.found ? '✓' : '✗';
       const iColor = it.found ? '#2E7D32' : '#B23B2E';
-      return `<div style="display:flex;gap:8px;font-size:11px;padding:2px 0">
+      const itemOverrideSel = reg.editable ? `
+        <select onchange="rcpHealthSetOverride('${moduleTag}','${escJsAttr(it.code)}', this.value)"
+          style="font-size:11px;padding:2px 5px;border:1px solid var(--border);border-radius:6px;background:var(--surface);color:var(--text);max-width:220px">
+          <option value="">— automático —</option>
+          ${headers.map(h => `<option value="${escHtml(h)}" ${overrides[it.code] === h ? 'selected' : ''}>${escHtml(h)}</option>`).join('')}
+        </select>` : '';
+      return `<div style="display:flex;gap:8px;align-items:center;font-size:11px;padding:2px 0;flex-wrap:wrap">
         <span style="color:${iColor};width:14px;flex-shrink:0">${iIcon}</span>
         <span style="color:var(--text2);flex:0 0 55px">${escHtml(it.code)}</span>
-        <span style="flex:1;color:${it.found ? 'var(--text)' : 'var(--text2)'}">${escHtml(it.found ? it.colName : (it.text || '(sin texto conocido)'))}</span>
+        <span style="flex:1;min-width:140px;color:${it.found ? 'var(--text)' : 'var(--text2)'}">${escHtml(it.found ? it.colName : (it.text || '(sin texto conocido)'))}</span>
+        ${itemOverrideSel}
       </div>`;
     }).join('');
 

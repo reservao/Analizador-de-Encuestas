@@ -8426,6 +8426,7 @@ function rcpGenerate() {
       });
     }
     datasets.push(mainDataset);
+    const mainDatasetIdx = datasets.length - 1;
 
     rdLines.forEach(({src, color}, li) => {
       let lineRows, lineLabel;
@@ -8539,6 +8540,27 @@ function rcpGenerate() {
       }
     };
 
+    // Ícono 2×2 para la leyenda del dataset "medición base": antes mostraba un
+    // solo cuadradito celeste porque Chart.js usa el color de la PRIMERA barra
+    // del dataset (familia "Recursos claro", azul #2196F3) para representarlo
+    // en la leyenda, aunque el dataset pinta cada palanca con un color
+    // distinto — reportado que confundía a clientes ("por qué es celeste si
+    // hay barras naranjas/rojas"). Mismo fix ya aplicado en One Page
+    // (ropRenderRD): un canvas minúsculo con los 4 colores reales de
+    // RD_COLORS, usado como pointStyle vía un generateLabels propio.
+    const rdBaseSwatch = (() => {
+      const size = 16;
+      const cv = document.createElement('canvas');
+      cv.width = size; cv.height = size;
+      const cx = cv.getContext('2d');
+      const half = size / 2;
+      cx.fillStyle = 'rgba(33,150,243,1)';  cx.fillRect(0, 0, half, half);   // Recursos claro
+      cx.fillStyle = 'rgba(27,63,110,1)';   cx.fillRect(half, 0, half, half); // Recursos oscuro
+      cx.fillStyle = 'rgba(239,108,0,1)';   cx.fillRect(0, half, half, half); // Demandas naranja
+      cx.fillStyle = 'rgba(198,40,40,1)';   cx.fillRect(half, half, half, half); // Demandas rojo
+      return cv;
+    })();
+
     chartCfg = {
       type: 'bar',
       data: { labels, datasets },
@@ -8547,13 +8569,14 @@ function rcpGenerate() {
         layout: { padding: { top: 16, bottom: 20, left: 5, right: 20 } },
         plugins: {
           title: { display: !rcpHideTitle, text:def.nombre, font:{size:rcpFsTitle(14),weight:'bold'}, color:'#1A1916', padding:{bottom:12} },
-          legend: { position:'bottom', labels:{ font:{size:rcpFsAxis(11)}, color:'#333', padding:14,
+          legend: { position:'bottom', labels:{ usePointStyle:true, font:{size:rcpFsAxis(11)}, color:'#333', padding:14,
             generateLabels(chart) {
               return chart.data.datasets.map((ds,i)=>({
                 text: ds.label,
                 fillStyle: Array.isArray(ds.backgroundColor)?ds.backgroundColor[0]:ds.backgroundColor,
                 strokeStyle: Array.isArray(ds.borderColor)?ds.borderColor[0]:ds.borderColor,
                 lineWidth: ds.type==='line'?2:0,
+                pointStyle: i===mainDatasetIdx ? rdBaseSwatch : (ds.type==='line' ? 'line' : 'rect'),
                 hidden: !!chart.getDatasetMeta(i).hidden,
                 datasetIndex: i,
               }));

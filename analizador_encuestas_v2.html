@@ -12956,6 +12956,29 @@ function ropRenderRD(filterSets) {
   const compGray = ropHex2rgba(ROP.colors.compGray,0.65);
   const compAmber = ropHex2rgba(ROP.colors.compAmber,0.65);
 
+  // Ícono 2×2 para la leyenda del dataset "medición base": antes mostraba un
+  // solo cuadradito celeste porque Chart.js usa el color de la PRIMERA barra
+  // del dataset (la familia "Recursos claro") para representarlo en la
+  // leyenda, aunque el dataset en realidad pinta cada palanca con un color
+  // distinto (celeste/azul oscuro/naranja/rojo) — reportado que confundía a
+  // clientes ("por qué es celeste si hay barras naranjas/rojas"). Se arma un
+  // canvas minúsculo con los 4 colores reales usados en las barras y se pasa
+  // como pointStyle de ese ítem — Chart.js dibuja un HTMLCanvasElement/Image
+  // pasado como pointStyle en vez del swatch de color plano de siempre,
+  // cuando usePointStyle:true.
+  const rdBaseSwatch = (() => {
+    const size = 16;
+    const cv = document.createElement('canvas');
+    cv.width = size; cv.height = size;
+    const cx = cv.getContext('2d');
+    const half = size / 2;
+    cx.fillStyle = ROP.colors.rdRecursos;       cx.fillRect(0, 0, half, half);
+    cx.fillStyle = ROP.colors.rdRecursosDark;   cx.fillRect(half, 0, half, half);
+    cx.fillStyle = ROP.colors.rdDemandasOrange; cx.fillRect(0, half, half, half);
+    cx.fillStyle = ROP.colors.rdDemandasRed;    cx.fillRect(half, half, half, half);
+    return cv;
+  })();
+
   const filterMetaRD = filterSets.map(fs => fs.rows.length === 0 ? 'nodata' : fs.rows.length < ROP_N_MIN ? 'confidential' : 'ok');
   const rdNoteCount = filterMetaRD.filter(s => s !== 'ok').length;
   const barDatasets = filterSets.map((fs, i) => {
@@ -13018,11 +13041,20 @@ function ropRenderRD(filterSets) {
           labels:{
             font:rdLegendFont, color:rdLegendColor, boxWidth:28, padding:10, usePointStyle:true,
             pointStyleWidth:24,
-            filter: (item, data) => {
-              const ds = data.datasets[item.datasetIndex];
-              if (ds.type === 'line') return true;  // mostrar líneas de referencia
-              return item.datasetIndex === baseDatasetIdx; // solo el dataset base (color)
-            }
+            generateLabels: (chart) => chart.data.datasets
+              .map((ds, i) => ({
+                text: ds.label,
+                fillStyle: Array.isArray(ds.backgroundColor) ? ds.backgroundColor[0] : ds.backgroundColor,
+                strokeStyle: ds.borderColor || '#999',
+                lineWidth: ds.type === 'line' ? 2 : 0,
+                pointStyle: i === baseDatasetIdx ? rdBaseSwatch : (ds.pointStyle || 'rect'),
+                hidden: !!chart.getDatasetMeta(i).hidden,
+                datasetIndex: i,
+              }))
+              .filter((item, i) => {
+                const ds = chart.data.datasets[i];
+                return ds.type === 'line' || i === baseDatasetIdx; // solo líneas de referencia + dataset base (color)
+              })
           }
         },
         tooltip:{ callbacks:{ label: ctx => ctx.parsed.y != null ? `${ctx.dataset.label}: ${ctx.parsed.y.toFixed(2)}` : '—' } }

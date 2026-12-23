@@ -12263,7 +12263,7 @@ function ropGenerate(skipScroll) {
     // (mismo segmento entre años, o segmentos distintos), el/los segmento(s) ya se ven en
     // el título de la página y/o la nota al pie — en cada columna basta con la medición/año.
     const chartLabel = segs.length ? (medLabel || segs.join(' › ')) : titleLabel;
-    return { rows, orgRows, label: medLabel, titleLabel, chartLabel, segs };
+    return { rows, orgRows, label: medLabel, titleLabel, chartLabel, segs, medicion: f.medicion };
   });
 
   if (!filterSets[0].rows.length) { alert('No hay datos para la selección base.'); return; }
@@ -12707,9 +12707,36 @@ function ropGetN(rows, medicion, clasificaciones) {
   return ropFilterRows(rows, medicion, clasificaciones).length;
 }
 
-function ropRenderEng(filterSets, showOrg) {
+// Antes las columnas de Engagement/Agotamiento quedaban en el mismo orden en
+// que el usuario fue agregando comparativos (normalmente: BASE = medición
+// más reciente primero, comparativos de años anteriores después) — reportado:
+// "cada columna se está ordenando desde el año más reciente a la izquierda y
+// el más antiguo es el más a la derecha", cuando debía ir de más antiguo
+// (izquierda) a más reciente (derecha), igual que los gráficos de
+// Engagement/Agotamiento de "Gráficos" (eng_col/agot_col), que sí ordenan
+// cronológicamente porque ahí RCP.mediciones ya viene ordenado ascendente de
+// fábrica. Solo reordena cuando se están comparando MEDICIONES DISTINTAS del
+// mismo segmento (una línea de tiempo) — si lo que se compara son segmentos
+// distintos dentro de la misma medición (ej. Ventas vs Operaciones), no hay
+// cronología que aplicar y se deja el orden tal cual lo armó el usuario.
+// baseIdx indica en qué posición quedó el filtro BASE tras reordenar, para
+// seguir resaltándolo con su color propio (no gris de comparativo) sin
+// importar dónde caiga en el eje X.
+function ropOrderChronological(filterSets) {
+  const distinctMeds = new Set(filterSets.map(fs => fs.medicion)).size;
+  if (distinctMeds < 2) return { ordered: filterSets, baseIdx: 0 };
+  const medIdx = m => { const i = ROP.mediciones.indexOf(m); return i < 0 ? 999 : i; };
+  const tagged = filterSets.map((fs, i) => ({ fs, wasBase: i === 0 }));
+  tagged.sort((a, b) => medIdx(a.fs.medicion) - medIdx(b.fs.medicion));
+  const baseIdx = tagged.findIndex(t => t.wasBase);
+  return { ordered: tagged.map(t => t.fs), baseIdx: baseIdx < 0 ? 0 : baseIdx };
+}
+
+function ropRenderEng(filterSetsIn, showOrg) {
   const favorMode = ropFavorModeFor('engagement') === 'favorabilidad';
-  const engOrg = showOrg ? ropEngValue(filterSets[0].orgRows) : null;
+  const baseOrgRows = filterSetsIn[0].orgRows;
+  const { ordered: filterSets, baseIdx } = ropOrderChronological(filterSetsIn);
+  const engOrg = showOrg ? ropEngValue(baseOrgRows) : null;
 
   const sumEl = document.getElementById('rop-sum-eng');
   if (showOrg && engOrg && engOrg.avg != null) {
@@ -12746,7 +12773,7 @@ function ropRenderEng(filterSets, showOrg) {
     data:{ labels, datasets:[{
       label:'Engagement',
       data: engVals.map((e, i) => filterMetaEng[i] === 'ok' ? e.avg : null),
-      backgroundColor: filterSets.map((_, i) => i === 0 ? ropHex2rgba(ROP.colors.engBar,0.85) : ropHex2rgba(ROP.colors.compGray,0.65)),
+      backgroundColor: filterSets.map((_, i) => i === baseIdx ? ropHex2rgba(ROP.colors.engBar,0.85) : ropHex2rgba(ROP.colors.compGray,0.65)),
       borderRadius:5,
       maxBarThickness:72,
       _pcts: favorMode ? engVals.map(() => null) : engVals.map(e => e.pct),
@@ -12789,9 +12816,11 @@ function ropRenderEng(filterSets, showOrg) {
   ROP.charts.eng.config._filterMeta = filterMetaEng;
 }
 
-function ropRenderAgot(filterSets, showOrg) {
+function ropRenderAgot(filterSetsIn, showOrg) {
   const favorMode = ropFavorModeFor('agotamiento') === 'favorabilidad';
-  const agotOrg = showOrg ? ropAgotValue(filterSets[0].orgRows) : null;
+  const baseOrgRows = filterSetsIn[0].orgRows;
+  const { ordered: filterSets, baseIdx } = ropOrderChronological(filterSetsIn);
+  const agotOrg = showOrg ? ropAgotValue(baseOrgRows) : null;
 
   const sumEl = document.getElementById('rop-sum-agot');
   if (showOrg && agotOrg && agotOrg.avg != null) {
@@ -12823,7 +12852,7 @@ function ropRenderAgot(filterSets, showOrg) {
     data:{ labels, datasets:[{
       label:'Agotamiento',
       data: agotVals.map((a, i) => filterMetaAgot[i] === 'ok' ? a.avg : null),
-      backgroundColor: filterSets.map((_, i) => i === 0 ? ropHex2rgba(ROP.colors.agotBar,0.85) : ropHex2rgba(ROP.colors.compGray,0.65)),
+      backgroundColor: filterSets.map((_, i) => i === baseIdx ? ropHex2rgba(ROP.colors.agotBar,0.85) : ropHex2rgba(ROP.colors.compGray,0.65)),
       borderRadius:5,
       maxBarThickness:72,
       _pcts: favorMode ? agotVals.map(() => null) : agotVals.map(a => a.pct),
@@ -13244,7 +13273,7 @@ async function ropBatchRenderOne(filterSpec) {
     const medLabel = ropHideMedLabel ? '' : f.medicion;
     const titleLabel = medLabel && !ropAllSameMed ? medLabel + ' · ' + filterSpec.titleLabel : filterSpec.titleLabel;
     const chartLabel = medLabel || filterSpec.titleLabel;
-    return { rows, orgRows, label: medLabel, titleLabel, chartLabel };
+    return { rows, orgRows, label: medLabel, titleLabel, chartLabel, medicion: f.medicion };
   });
 
   // Destruir gráficos previos

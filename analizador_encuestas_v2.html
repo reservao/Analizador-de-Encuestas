@@ -7494,7 +7494,22 @@ function rcpVarPanelItemsForPregunta() {
     for (const c of dimQ.cols) { const i = rcpColIdxFuzzy(c); if (i >= 0) return i; }
     return -1;
   };
-  return [{ key: dimName, label: dimName + ' (promedio)', resolver }];
+  // Reportado: el panel de este gráfico solo dejaba revisar/corregir la
+  // columna de la DIMENSIÓN (el promedio), nunca la de cada PREGUNTA
+  // individual que se dibuja debajo — mismo dato que ya calcula rcpGenerate
+  // (allItemsQ, ver más abajo en la rama 'grafico_por_pregunta') y mismas
+  // claves de override (código corto, ej. 'WE1') que ya usa el panel global
+  // "Ver detalle de las 14 dimensiones" (rcpRenderHealthCheck) — así que
+  // corregir acá o allá es exactamente lo mismo, solo que acá queda a la
+  // vista mientras se arma este gráfico puntual, sin tener que ir a buscar
+  // la dimensión correcta en el panel global.
+  const allItemsQ = (dimQ.items || []).concat((dimQ.sub || []).flatMap(s => s.items));
+  const itemEntries = allItemsQ.map(([code, text]) => ({
+    key: code,
+    label: code + ' — ' + text,
+    resolver: () => rcpItemIdx(code),
+  }));
+  return [{ key: dimName, label: dimName + ' (promedio)', resolver }, ...itemEntries];
 }
 
 function rcpRenderVarPanel(def) {

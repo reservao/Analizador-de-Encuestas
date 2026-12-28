@@ -14623,17 +14623,19 @@ async function irGenerate() {
         }
         Object.assign(chartImages, eaImgs);
 
-        // (2) El resto de las palancas, 3 por lámina, título visible en
-        // mayúscula. Mismo ancho/alto para las 3 de una misma lámina (el
-        // mayor de las 3) — si no, cada una queda con su propio alto
-        // "natural" según su cantidad de ítems y las 3 columnas de la lámina
+        // (2) El resto de las palancas, 2 por lámina (antes 3 — Ricardo pidió
+        // más espacio por gráfico para que el texto de las preguntas y el
+        // nombre de la dimensión se lean más grandes), título visible en
+        // mayúscula. Mismo ancho/alto para las 2 de una misma lámina (el
+        // mayor de las 2) — si no, cada una queda con su propio alto
+        // "natural" según su cantidad de ítems y las columnas de la lámina
         // terminan con alturas y puntos de partida distintos entre sí
-        // (reportado: "los tres gráficos tienen altos distintos y empiezan a
+        // (reportado: "los gráficos tienen altos distintos y empiezan a
         // alturas distintas").
         const dimItems = [];
         RCP._dimHeaderStyle = true;
         try {
-          const slotCountPre = 3; // se re-detecta el real más abajo contra la plantilla, esto es solo para agrupar la captura
+          const slotCountPre = 2; // se re-detecta el real más abajo contra la plantilla, esto es solo para agrupar la captura
           for (let gi = 0; gi < otherDims.length; gi += slotCountPre) {
             const group = otherDims.slice(gi, gi + slotCountPre);
             const maxNBars = Math.max(...group.map(irDimNBars));

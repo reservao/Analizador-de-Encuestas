@@ -1644,6 +1644,22 @@ tr:hover td { background: var(--bg); }
         </p>
         <div id="ir-compare-meds" style="display:flex;flex-direction:column;gap:4px;max-width:420px;margin-bottom:1rem"></div>
 
+        <h3 style="margin-top:1.25rem;margin-bottom:.35rem">Líneas Óptimo / Crítico organizacional (Recursos y Demandas)</h3>
+        <p style="margin:0 0 .5rem;font-size:12px;color:var(--text2)">
+          Óptimo: promedio de quienes tienen alto Engagement y bajo Agotamiento. Crítico: promedio de quienes
+          tienen bajo Engagement y alto Agotamiento. Ambas se calculan sobre la medición a reportar.
+        </p>
+        <div style="display:flex;flex-direction:column;gap:4px;margin-bottom:1rem">
+          <label style="display:flex;align-items:center;gap:8px;font-size:13px;cursor:pointer">
+            <input type="checkbox" id="ir_rd_show_optimo" checked style="cursor:pointer;accent-color:var(--accent)">
+            Mostrar línea Óptimo organizacional
+          </label>
+          <label style="display:flex;align-items:center;gap:8px;font-size:13px;cursor:pointer">
+            <input type="checkbox" id="ir_rd_show_critico" checked style="cursor:pointer;accent-color:var(--accent)">
+            Mostrar línea Crítico organizacional
+          </label>
+        </div>
+
         <h3 style="margin-top:1.25rem;margin-bottom:.35rem">Benchmark externo (opcional)</h3>
         <p style="margin:0 0 .5rem;font-size:12px;color:var(--text2)">
           Línea de referencia con valores manuales (ej. benchmark de mercado/industria) en la lámina de
@@ -14125,17 +14141,31 @@ async function irCaptureRcpChart(defId, med, opts) {
     if (compMedEl && opts.compareMeds && opts.compareMeds.length) {
       compMedEl.value = opts.compareMeds[opts.compareMeds.length - 1];
     }
-    // Línea de "Óptimo Organizacional" (promedio de quienes tienen Alto
-    // Engagement + bajo Agotamiento) en Recursos y Demandas — reportado que
-    // al generar el informe no aparecía, porque esta línea es opcional y
-    // hay que agregarla a mano con "+ Agregar línea comparativa" en la
-    // pestaña Gráficos; Informe Resultados nunca lo hacía por sí solo.
+    // Líneas "Óptimo Organizacional" (alto Engagement + bajo Agotamiento) y
+    // "Crítico Organizacional" (bajo Engagement + alto Agotamiento) en
+    // Recursos y Demandas — controladas desde el formulario de Informe
+    // Resultados (checkboxes ir_rd_show_optimo/ir_rd_show_critico, pedido
+    // explícito: poder agregarlas/quitarlas sin tener que ir a la pestaña
+    // Gráficos). Se vacía el contenedor primero para no acumular líneas de
+    // una generación anterior en la misma sesión.
     if (defId === 'recursos_demandas') {
       const linesContainer = document.getElementById('rcp_rd_lines_container');
-      if (linesContainer && !linesContainer.children.length) {
-        rcpAddRdLine();
-        const sel = linesContainer.querySelector('select');
-        if (sel) sel.value = 'opt:' + med;
+      if (linesContainer) {
+        linesContainer.innerHTML = '';
+        const wantOptimo  = document.getElementById('ir_rd_show_optimo')?.checked;
+        const wantCritico = document.getElementById('ir_rd_show_critico')?.checked;
+        if (wantOptimo) {
+          rcpAddRdLine();
+          const row = linesContainer.lastElementChild;
+          row.querySelector('select').value = 'opt:' + med;
+          row.querySelector('input[type=color]').value = '#2E7D32';
+        }
+        if (wantCritico) {
+          rcpAddRdLine();
+          const row = linesContainer.lastElementChild;
+          row.querySelector('select').value = 'crit:' + med;
+          row.querySelector('input[type=color]').value = '#C62828';
+        }
       }
       // Benchmark externo cargado en el formulario de Informe Resultados
       // (pedido explícito) — se copia a los inputs reales del gráfico.
@@ -14177,13 +14207,40 @@ async function irCaptureRcpChart(defId, med, opts) {
     if (dimEl) dimEl.value = opts.dim;
   }
   rcpGenerate();
-  await new Promise(r => setTimeout(r, 400));
   // rcpGenerate() puede terminar en un alert()+return sin crear gráfico (ej.
   // dimensión sin datos en esta base/segmento) — RCP.chart queda null y no
   // hay que confundir el canvas (que puede seguir mostrando el gráfico
   // anterior) con uno recién generado. Se devuelve null y esa lámina
   // simplemente no se reemplaza, en vez de cortar todo el informe.
   if (!RCP.chart) return null;
+  // Los gráficos de RCP animan su entrada (la mayoría con duration:400,
+  // pensado para la pestaña 📈 Gráficos donde el usuario los ve crecer) — acá
+  // se capturan "por detrás" sin que nadie los mire, así que había que
+  // esperar a que la animación terminara antes de leer el canvas. El timeout
+  // fijo (antes 400ms, igual a la duración) competía en una carrera contra el
+  // propio Chart.js: con datasets grandes (caso real reportado, ~1000 filas
+  // por medición) el cálculo previo al render corre más lento y la animación
+  // arranca más tarde, así que a los 400ms el canvas seguía a mitad de
+  // crecimiento — barras que no llegaban al eje, valores aún semitransparentes
+  // (fundamentalmente la lámina de Engagement/Agotamiento del informe salía
+  // "cortada"/con barras flotando). En vez de adivinar un timeout más largo,
+  // se corta la animación en seco y se fuerza el frame final: chart.stop()
+  // cancela cualquier frame pendiente y update('none') vuelve a dibujar sin
+  // animar, sea cual sea la duración configurada en ese gráfico.
+  //
+  // OJO: no alcanza con llamar stop()+update('none') apenas termina
+  // rcpGenerate() — en modo responsive Chart.js recién mide el contenedor
+  // real (ResizeObserver) un tick después de crear el gráfico; cortarlo antes
+  // de esa primera medición deja el canvas con layout a medio hacer (barras
+  // colapsadas, textos amontonados en una esquina — probado y descartado).
+  // Por eso se espera primero a que termine ese primer layout (mismo margen
+  // que antes, 400ms) y recién ahí se fuerza el frame final — así se cubre
+  // tanto el layout inicial como la animación de crecimiento, sin la carrera
+  // de un timeout único haciendo las dos cosas a la vez.
+  await new Promise(r => setTimeout(r, 400));
+  RCP.chart.stop();
+  RCP.chart.update('none');
+  await new Promise(r => setTimeout(r, 60));
   const canvas = document.getElementById('rcp-canvas');
   if (!canvas || !canvas.width || !canvas.height) return null;
   return canvas.toDataURL('image/png');
@@ -14264,7 +14321,15 @@ async function irGenerate() {
       const imgSeg              = await irCaptureRcpChart('cuadrante_4seg', med);
       const imgSegRd            = await irCaptureRcpChart('cuadrante_4seg_rd', med);
       const imgRecursosDemandas = await irCaptureRcpChart('recursos_demandas', med, { compareMeds });
-      const imgEnps              = await irCaptureRcpChart('enps', med, { altura: 190, compareMeds });
+      // Antes se forzaba altura:190 (pensado para cuando eNPS mostraba una
+      // sola barra, sin comparativos, y el auto-cálculo la hacía ver
+      // demasiado gruesa) — con comparativos de mediciones anteriores ya
+      // habituales en el informe, ese alto fijo quedaba más bajo que el
+      // auto-calculado (que sí crece con la cantidad de mediciones),
+      // comprimiendo las filas y dejando espacio vacío bajo el gráfico en
+      // la lámina (reportado: "debería verse más espaciado"). Se deja sin
+      // forzar para que use el mismo auto-cálculo que la pestaña Gráficos.
+      const imgEnps              = await irCaptureRcpChart('enps', med, { compareMeds });
       const dsP = RCP.chart?.data?.datasets?.find(d => d.label === 'Promotores');
       const dsD = RCP.chart?.data?.datasets?.find(d => d.label === 'Detractores');
       // Con comparativos, el gráfico de eNPS trae una barra por medición — el

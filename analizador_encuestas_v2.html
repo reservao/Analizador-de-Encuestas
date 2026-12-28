@@ -9788,7 +9788,14 @@ Total: N=${q4s.n}`;
 
     const canvasElQ = document.getElementById('rcp-canvas');
     const canvasInnerQ = document.getElementById('rcp-canvas-inner');
-    if (canvasInnerQ) { canvasInnerQ.style.width = '100%'; canvasInnerQ.style.height = hQ+'px'; canvasInnerQ.style.minHeight = hQ+'px'; }
+    // Ancho propio para el Informe de Resultados (RCP._dimAnchoOverride,
+    // fijado por irCaptureRcpChart vía opts.ancho) — sin esto el ancho queda
+    // en '100%' del contenedor visible en ese momento, heredando lo que haya
+    // en pantalla en vez de un tamaño deliberado por dimensión (reportado:
+    // letra chica, barras delgadas, alineación inconsistente entre las 3
+    // columnas de una misma lámina).
+    const anchoOverrideQ = RCP._dimAnchoOverride || 0;
+    if (canvasInnerQ) { canvasInnerQ.style.width = (anchoOverrideQ > 0 ? anchoOverrideQ+'px' : '100%'); canvasInnerQ.style.height = hQ+'px'; canvasInnerQ.style.minHeight = hQ+'px'; }
     if (canvasElQ) { canvasElQ.style.height = hQ+'px'; canvasElQ.style.minHeight = hQ+'px'; }
     const hSliderQ = document.getElementById('rcp-height-slider');
     const hLblQ    = document.getElementById('rcp-height-label');
@@ -14405,6 +14412,10 @@ async function irCaptureRcpChart(defId, med, opts) {
     const alturaEl = document.getElementById('rcp_altura');
     if (alturaEl) alturaEl.value = opts.altura;
   }
+  // Ancho explícito opcional (solo 'grafico_por_pregunta' — ver RCP._dimAnchoOverride
+  // más arriba en rcpGenerate) — se limpia siempre primero para no arrastrar
+  // el de una captura anterior en la misma generación del informe.
+  RCP._dimAnchoOverride = opts.ancho || 0;
   // Selección de dimensión (para 'grafico_por_pregunta' — Resultados por Dimensión).
   if (opts.dim) {
     const dimEl = document.getElementById('rcp_dim');
@@ -14567,22 +14578,79 @@ async function irGenerate() {
         PH_CHART_OPTIMO_CRITICO: imgOptimoCritico,
       };
 
-      // Resultados por Dimensión: un "Gráfico por Pregunta" por cada palanca
-      // de R_DIMS (incluye Engagement y Agotamiento) — se capturan todos acá,
-      // mientras el contenedor de Gráficos sigue visible, y se insertan
-      // después (fase de armado del zip) duplicando la lámina maestra.
-      statusEl.textContent = 'Generando Resultados por Dimensión...';
-      const dimItems = [];
-      RCP._dimHeaderStyle = true;
-      try {
-        for (const dim of R_DIMS) {
-          const img = await irCaptureRcpChart('grafico_por_pregunta', med, { dim: dim.nombre });
-          if (img) dimItems.push({ dim, img });
-        }
-      } finally {
-        RCP._dimHeaderStyle = false;
+      // Resultados por Dimensión — según referencia de Ricardo (ajustes de
+      // "Gráfico por Pregunta" en 📈 Gráficos: Engagement 778×606, Agotamiento
+      // 500×382, escala/ejes 110%, valores internos 105%) hay DOS láminas
+      // distintas: (1) Engagement + Agotamiento, cada una grande, sin título
+      // propio (van solas, 2 por lámina) y (2) el resto de las palancas, 3
+      // por lámina, con título de dimensión visible en mayúscula.
+      // `irDimNBars(dim)` da la cantidad de barras (la dimensión + sus ítems)
+      // — mismo cálculo que usa el propio gráfico (allItemsQ) para decidir
+      // cuántas filas dibuja, necesario ACÁ antes de capturar para fijarle un
+      // tamaño propio (ver RCP._dimAnchoOverride) en vez de heredar lo que
+      // haya quedado del gráfico anterior (ver mismo bug ya corregido en
+      // Recursos y Demandas).
+      function irDimNBars(dim) {
+        const n = (dim.items || []).length + (dim.sub || []).reduce((a, s) => a + (s.items || []).length, 0);
+        return n + 1; // +1 = la barra de la dimensión misma (siempre va primero)
       }
-      IR._dimItems = dimItems; // usado por expandFn más abajo
+      // Fórmula ajustada a los 2 puntos de referencia de Ricardo:
+      // Engagement (10 barras) → 778×606, Agotamiento (5 barras) → 500×382.
+      const irDimAncho = nBars => Math.round(222 + 55.6 * nBars);
+      const irDimAlto  = nBars => Math.round(158 + 44.8 * nBars);
+
+      statusEl.textContent = 'Generando Resultados por Dimensión...';
+      const eaDims    = R_DIMS.filter(d => d.nombre === 'Engagement' || d.nombre === 'Agotamiento');
+      const otherDims = R_DIMS.filter(d => d.nombre !== 'Engagement' && d.nombre !== 'Agotamiento');
+
+      // Mismo ajuste de letra que usó Ricardo en su referencia (110%/105%) —
+      // se guarda el valor previo para no dejarlo pisado después del informe
+      // (afecta también a la pestaña Gráficos, que sí preserva la preferencia
+      // del usuario entre gráficos).
+      const prevFontScale = { ...(RCP.fontScale || { title: 1, axis: 1, value: 1 }) };
+      RCP.fontScale = { title: 1, axis: 1.10, value: 1.05 };
+      try {
+        // (1) Engagement + Agotamiento, grandes, sin título propio (RCP._dimHeaderStyle
+        // queda en false — se ve igual que en la pestaña Gráficos con el título oculto).
+        const eaImgs = {};
+        for (let i = 0; i < eaDims.length; i++) {
+          const dim = eaDims[i];
+          const nBars = irDimNBars(dim);
+          const img = await irCaptureRcpChart('grafico_por_pregunta', med, {
+            dim: dim.nombre, ancho: irDimAncho(nBars), altura: irDimAlto(nBars),
+          });
+          if (img) eaImgs[i === 0 ? 'PH_CHART_DIM_EA1' : 'PH_CHART_DIM_EA2'] = img;
+        }
+        Object.assign(chartImages, eaImgs);
+
+        // (2) El resto de las palancas, 3 por lámina, título visible en
+        // mayúscula. Mismo ancho/alto para las 3 de una misma lámina (el
+        // mayor de las 3) — si no, cada una queda con su propio alto
+        // "natural" según su cantidad de ítems y las 3 columnas de la lámina
+        // terminan con alturas y puntos de partida distintos entre sí
+        // (reportado: "los tres gráficos tienen altos distintos y empiezan a
+        // alturas distintas").
+        const dimItems = [];
+        RCP._dimHeaderStyle = true;
+        try {
+          const slotCountPre = 3; // se re-detecta el real más abajo contra la plantilla, esto es solo para agrupar la captura
+          for (let gi = 0; gi < otherDims.length; gi += slotCountPre) {
+            const group = otherDims.slice(gi, gi + slotCountPre);
+            const maxNBars = Math.max(...group.map(irDimNBars));
+            const anchoG = irDimAncho(maxNBars), altoG = irDimAlto(maxNBars);
+            for (const dim of group) {
+              const img = await irCaptureRcpChart('grafico_por_pregunta', med, { dim: dim.nombre, ancho: anchoG, altura: altoG });
+              if (img) dimItems.push({ dim, img });
+            }
+          }
+        } finally {
+          RCP._dimHeaderStyle = false;
+        }
+        IR._dimItems = dimItems; // usado por expandFn más abajo
+      } finally {
+        RCP.fontScale = prevFontScale;
+        RCP._dimAnchoOverride = 0;
+      }
     } finally {
       RCP._irPrimaryMed = null;
       rGoSub('informe');

@@ -1675,7 +1675,7 @@ tr:hover td { background: var(--bg); }
             <input type="text" id="ir_bench_ext_name" value="Benchmark externo" placeholder="Nombre de la línea"
               style="flex:1;min-width:160px;padding:5px 8px;font-size:12px;border:1px solid var(--border);border-radius:var(--radius-sm);background:var(--bg);color:var(--text)">
             <label style="display:flex;align-items:center;gap:6px;font-size:12px;color:var(--text2)">
-              Color <input type="color" id="ir_bench_ext_color" value="#E53935" style="width:26px;height:26px;border:none;padding:0;cursor:pointer;border-radius:4px">
+              Color <input type="color" id="ir_bench_ext_color" value="#000000" style="width:26px;height:26px;border:none;padding:0;cursor:pointer;border-radius:4px">
             </label>
           </div>
           <div id="ir-bench-ext-dims" style="display:grid;grid-template-columns:repeat(auto-fill,minmax(240px,1fr));gap:4px 16px"></div>
@@ -6812,7 +6812,7 @@ function renderRcpParams() {
             <input type="text" id="rcp_bench_ext_name" value="Benchmark externo" placeholder="Nombre de la línea"
               style="flex:1;min-width:160px;padding:5px 8px;font-size:12px;border:1px solid var(--border);border-radius:var(--radius-sm);background:var(--bg);color:var(--text)">
             <label style="display:flex;align-items:center;gap:6px;font-size:12px;color:var(--text2)">
-              Color <input type="color" id="rcp_bench_ext_color" value="#E53935" style="width:26px;height:26px;border:none;padding:0;cursor:pointer;border-radius:4px">
+              Color <input type="color" id="rcp_bench_ext_color" value="#000000" style="width:26px;height:26px;border:none;padding:0;cursor:pointer;border-radius:4px">
             </label>
           </div>
           <div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(240px,1fr));gap:4px 16px">
@@ -8540,7 +8540,7 @@ function rcpGenerate() {
     const benchExtEnabled = document.getElementById('rcp_bench_ext_enabled')?.checked;
     if(benchExtEnabled) {
       const benchExtName  = document.getElementById('rcp_bench_ext_name')?.value.trim() || 'Benchmark externo';
-      const benchExtColor = document.getElementById('rcp_bench_ext_color')?.value || '#E53935';
+      const benchExtColor = document.getElementById('rcp_bench_ext_color')?.value || '#000000';
       const benchExtData  = dims.map(d => {
         const v = parseFloat(document.getElementById('rcp_bench_ext_'+d.col)?.value);
         return isNaN(v) ? null : +v.toFixed(3);
@@ -8798,8 +8798,15 @@ function rcpGenerate() {
       borderDash:b.dashed?[6,4]:[], pointRadius:0, fill:false, order:0,
     }));
 
-    // Canvas sizing
-    const rowH = 44;
+    // Canvas sizing — en modo Informe Resultados (irPrimaryMed) cada fila
+    // además lleva su círculo de eNPS al lado (ver plugin enpsSideBadges más
+    // abajo); con la fila de 44px de antes, en una lámina con pocas
+    // mediciones el alto total del canvas quedaba tan bajo que los círculos
+    // (hasta 32px de radio) se superponían entre sí y tapaban el encabezado
+    // "eNPS" (reportado: "colapsado") — por eso acá se pide más alto por
+    // fila. El radio real del círculo también se recalcula más abajo en
+    // base al alto efectivo de cada fila, como defensa adicional.
+    const rowH = irPrimaryMed ? 76 : 44;
     const hAuto = Math.max(240, groups.length * rowH + 80);
     const h = alturaParam > 0 ? alturaParam : hAuto;
     const canvasEl = document.getElementById('rcp-canvas');
@@ -8928,14 +8935,16 @@ function rcpGenerate() {
       }
     };
 
-    // Fila destacada más alta (misma barThickness en los 3 datasets
-    // apilados para que no se desalineen entre sí) — el resto, más fina.
-    const enpsBarThickness = irPrimaryMed ? groups.map((g,i) => isPrimaryRow[i] ? 42 : 24) : undefined;
-
+    // Todas las barras del mismo alto (pedido explícito: no distinguir la
+    // medición actual variando el tamaño de la barra, que cambiaba la
+    // escala visual y confundía — "no sé por qué los tamaños de las barras
+    // cambió"). La medición actual se distingue solo por el nombre en
+    // negrita/azul marino (ticks del eje Y, más abajo) y su propio círculo
+    // de eNPS más grande (ver enpsSideBadges).
     const ds=[
-      {label:'Detractores', data:detrD,  backgroundColor:RCP_COLORS.detractor.bg,  borderColor:RCP_COLORS.detractor.border, borderWidth:0, barThickness:enpsBarThickness},
-      {label:'Neutros',     data:neutroD, backgroundColor:RCP_COLORS.neutro.bg,    borderColor:RCP_COLORS.neutro.border,    borderWidth:0, barThickness:enpsBarThickness},
-      {label:'Promotores',  data:promoD,  backgroundColor:RCP_COLORS.promotor.bg,  borderColor:RCP_COLORS.promotor.border,  borderWidth:0, barThickness:enpsBarThickness},
+      {label:'Detractores', data:detrD,  backgroundColor:RCP_COLORS.detractor.bg,  borderColor:RCP_COLORS.detractor.border, borderWidth:0},
+      {label:'Neutros',     data:neutroD, backgroundColor:RCP_COLORS.neutro.bg,    borderColor:RCP_COLORS.neutro.border,    borderWidth:0},
+      {label:'Promotores',  data:promoD,  backgroundColor:RCP_COLORS.promotor.bg,  borderColor:RCP_COLORS.promotor.border,  borderWidth:0},
       ...benchDs
     ];
 
@@ -8954,6 +8963,15 @@ function rcpGenerate() {
         const yScale = chart.scales.y;
         if (!yScale || !chartArea) return;
         const cx = chartArea.right + 62;
+        // Radio en base al alto REAL disponible por fila (no un valor fijo):
+        // con pocas mediciones y poco alto de lámina, un radio fijo de hasta
+        // 32px se superponía con el círculo de al lado (reportado:
+        // "colapsado"). Al derivarlo del alto real entre filas, el círculo
+        // siempre cabe sin tocar al vecino, tenga la lámina las filas que
+        // tenga.
+        const nRows = groups.length || 1;
+        const rowHpx = (chartArea.bottom - chartArea.top) / nRows;
+        const rMax = Math.max(14, Math.min(32, rowHpx * 0.42));
         ctx.save();
         ctx.font = '800 ' + rcpFsTitle(15) + 'px "DM Sans", sans-serif';
         ctx.fillStyle = '#1E88E5';
@@ -8965,13 +8983,14 @@ function rcpGenerate() {
           const py = yScale.getPixelForTick(i);
           const primary = isPrimaryRow[i];
           const val = Math.round((g.e.p || 0) - (g.e.d || 0));
-          const r = primary ? 32 : 26;
+          const r = primary ? rMax : rMax * 0.8;
+          const rScale = rMax / 32; // 32 = radio "diseño" de referencia
           ctx.beginPath();
           ctx.arc(cx, py, r, 0, Math.PI * 2);
           ctx.fillStyle = primary ? '#13294B' : '#9AA3AF';
           ctx.fill();
           ctx.fillStyle = '#FFFFFF';
-          ctx.font = '800 ' + rcpFsValue(primary ? 14 : 12) + 'px "DM Sans", sans-serif';
+          ctx.font = '800 ' + Math.max(9, Math.round(rcpFsValue(primary ? 14 : 12) * rScale)) + 'px "DM Sans", sans-serif';
           ctx.textAlign = 'center';
           ctx.textBaseline = 'middle';
           ctx.fillText(val + '%', cx, py);
@@ -14005,7 +14024,19 @@ async function irSwapPlaceholderImage(zip, slidePath, placeholderName, dataUrl) 
     const offY = parseInt(offMatch[2], 10);
     const aspectCy = Math.round(cx * (height / width));
     let newCx = cx;
-    let newCy = Math.min(aspectCy, Math.round(origCy * 1.2));
+    // OJO: acá había un tope de "como máximo 1.2x el alto original del
+    // placeholder" que recortaba newCy SIN tocar newCx — cuando el gráfico
+    // capturado necesitaba bastante más alto que el placeholder original
+    // (ej. Recursos y Demandas con comparativo + Óptimo + Crítico + Benchmark
+    // externo a la vez, que agranda harto la leyenda), el resultado quedaba
+    // con el ancho completo pero el alto aplastado: la imagen (que SÍ tiene
+    // su aspect ratio real correcto) se estira para llenar una caja más baja
+    // de lo que le corresponde — números y leyenda se ven "ensanchados",
+    // texto vertical "angosto", puntos ovalados (reportado: "se exporta
+    // estirado, sin nitidez"). El único tope real que hace falta es el de
+    // "no te salgas de la lámina" (maxCyBySlide, más abajo), que SÍ achica
+    // ancho y alto juntos para no distorsionar.
+    let newCy = aspectCy;
 
     // Tope duro: que el borde inferior de la imagen no se pase del borde de
     // la lámina (con margen para la barra decorativa del pie) — si no, un
@@ -14022,14 +14053,19 @@ async function irSwapPlaceholderImage(zip, slidePath, placeholderName, dataUrl) 
       newCx = Math.round(newCx * scale);
     }
     const newOffX = offX + Math.round((cx - newCx) / 2);
-    // Centrado vertical: antes el recorte/ajuste de alto solo recentraba en
-    // X y dejaba offY fijo (ancla arriba) — un gráfico con pocas filas (ej.
-    // una dimensión de 3-4 preguntas) termina con una imagen más baja que el
-    // cuadro original de la plantilla, y quedaba pegado arriba con todo el
-    // espacio sobrante abajo (reportado en "Resultados por Dimensión": "los
-    // gráficos están comprimidos arriba a la izquierda, en vez de cada uno
-    // centrado"). Ahora se reparte esa diferencia arriba/abajo por igual.
-    const newOffY = offY + Math.round((origCy - newCy) / 2);
+    // Centrado vertical SOLO cuando la imagen queda más BAJA que el cuadro
+    // original de la plantilla (ej. una dimensión de 3-4 preguntas en
+    // "Resultados por Dimensión" — antes quedaba pegada arriba con todo el
+    // espacio sobrante abajo). Cuando la imagen queda más ALTA que el cuadro
+    // original (común en Recursos y Demandas con comparativo + Óptimo +
+    // Crítico + Benchmark externo a la vez, que agranda harto la leyenda),
+    // la misma fórmula simétrica restaba la mitad de la diferencia y corría
+    // el borde SUPERIOR hacia arriba, montando el gráfico sobre el título de
+    // la lámina (reportado: "el eje 5,0 se monta sobre el título"). En ese
+    // caso se deja offY fijo (el cuadro crece solo hacia abajo, respetando el
+    // ancla original debajo del título) — el tope de más abajo (maxCyBySlide)
+    // ya se encarga de que no se salga por el borde inferior de la lámina.
+    const newOffY = newCy <= origCy ? offY + Math.round((origCy - newCy) / 2) : offY;
 
     picBlock = picBlock
       .replace(`<a:off x="${offMatch[1]}" y="${offMatch[2]}"/>`, `<a:off x="${newOffX}" y="${newOffY}"/>`)

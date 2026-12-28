@@ -9950,7 +9950,11 @@ Total: N=${q4s.n}`;
           y: {
             grid:{display:false}, border:{display:false},
             ticks: {
-              font: { size: FONT_BASE_Q.ytick }, color:'#333',
+              // El nombre de la dimensión (fila 0, "isDim") va en negrita para
+              // que resalte igual que su barra de color fuerte — las preguntas
+              // debajo quedan en peso normal, sin cambios.
+              font: ctx => ({ size: FONT_BASE_Q.ytick, weight: rowsQFull[ctx.index]?.isDim ? 'bold' : 'normal' }),
+              color:'#333',
               callback: function(val) {
                 const lbl = this.getLabelForValue(val) || '';
                 return rcpPregWrapLabel(lbl, WRAP_LEN_Q);

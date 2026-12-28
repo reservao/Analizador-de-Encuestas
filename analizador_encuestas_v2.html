@@ -1665,6 +1665,14 @@ tr:hover td { background: var(--bg); }
           <div id="ir-bench-ext-dims" style="display:grid;grid-template-columns:repeat(auto-fill,minmax(240px,1fr));gap:4px 16px"></div>
         </div>
 
+        <h3 style="margin-top:1.25rem;margin-bottom:.35rem">Ranking Criticidad por Clasificación</h3>
+        <p style="margin:0 0 .5rem;font-size:12px;color:var(--text2)">
+          Elige por qué columna agrupar la lámina "Ranking Criticidad" (ej. Gerencia, Área). Se calcula sobre
+          la medición a reportar; si marcaste comparativos arriba, no se incluyen acá (es una foto del
+          presente, no una comparación en el tiempo).
+        </p>
+        <select id="ir_ranking_cla" style="padding:7px 9px;font-size:13px;border:1px solid var(--border);border-radius:var(--radius-sm);background:var(--surface);color:var(--text);max-width:420px;margin-bottom:1rem"></select>
+
         <div style="margin-top:1rem;display:flex;align-items:center;gap:10px">
           <button class="btn btn-primary" id="ir-generate-btn" onclick="irGenerate()">⬇ Generar Informe (.pptx)</button>
           <span id="ir-status" style="font-size:12px;color:var(--text2)"></span>
@@ -6550,12 +6558,13 @@ function rcpBack() {
   document.getElementById('rcp-preview-wrap').style.display='none';
 }
 
-function renderRcpParams() {
-  const def = RCP.currentDef;
-  const medOpts = RCP.mediciones.map(m=>`<option value="${m}">${m}</option>`).join('');
-
-  // Find classification columns — excluir columna de medición y columnas de dimensiones
-  const claCols = RCP.headers.filter((h,idx)=>{
+// Columnas de clasificación disponibles (ej. Gerencia, Área) — excluye la
+// columna de medición y cualquier columna de ítem/dimensión/identificador.
+// Compartida por renderRcpParams (param 'seg_col'/'cla') e Informe Resultados
+// (selector "Ranking Criticidad por Clasificación") para no duplicar este
+// filtro en dos lados y arriesgar que diverjan (ver trampa #9 en CLAUDE.md).
+function rcpClaCols() {
+  return RCP.headers.filter((h,idx)=>{
     if (RCP.medCol !== '__single__' && h === RCP.medCol) return false;
     if (!h || h.length > 72) return false;
     const uniq=uniqueValsCapped(RCP.rows, idx, 200);
@@ -6565,6 +6574,12 @@ function renderRcpParams() {
       !/^(WORK|EXHAUST|SELF|OPTIM|VIGOR|ABSORT|DEDIC|SOCIAL|EMOTION|FEED|ROLE|HASS|COACH|OPPORT|AUTONOMY|COGNITIVE|ENGAGEMENT_|EXHAUSTED|INTENT|RIESGO|TOTAL|CRIT|AON|eNPS|ALTO|OPTAGO|OPTENG|RUT|ID_|NOMBRE|EMAIL|FECHA)/i.test(h) &&
       !/^(medicion|measurement|periodo|year|año|mes|month|ola|wave)/i.test(rcpNorm(h));
   });
+}
+
+function renderRcpParams() {
+  const def = RCP.currentDef;
+  const medOpts = RCP.mediciones.map(m=>`<option value="${m}">${m}</option>`).join('');
+  const claCols = rcpClaCols();
   const claOpts = claCols.map(c=>`<option value="${c}">${c}</option>`).join('');
 
   let html = '';
@@ -13549,6 +13564,7 @@ function irRefreshForm() {
   if (meds.length) medSel.value = meds[meds.length - 1];
   irRenderCompareMeds();
   irRenderBenchExt();
+  irRenderRankingCla();
 
   const particInput = document.getElementById('ir_particip');
   const n = medSel.value ? rcpRowsByMed(medSel.value).length : RCP.rows.length;
@@ -13578,6 +13594,18 @@ function irRenderCompareMeds() {
 }
 function irGetCompareMeds() {
   return Array.from(document.querySelectorAll('[id^="ir_compare_"]:checked')).map(cb => cb.value);
+}
+
+// Columna de clasificación para agrupar la lámina "Ranking Criticidad" —
+// reutiliza rcpClaCols() (mismo filtro que usa el param 'cla' de ese gráfico
+// en 📈 Gráficos) para no duplicar ni desalinear esa lista (ver trampa #9).
+function irRenderRankingCla() {
+  const sel = document.getElementById('ir_ranking_cla');
+  if (!sel || !RCP.headers || !RCP.headers.length) return;
+  const claCols = rcpClaCols();
+  sel.innerHTML = `<option value="__org__">— Sin agrupar (total general) —</option>`
+    + claCols.map(c => `<option value="${escJsAttr(c)}">${escHtml(c)}</option>`).join('');
+  if (claCols.length) sel.value = claCols[0];
 }
 
 // Benchmark externo (valores manuales por palanca, reutiliza el mismo
@@ -14113,6 +14141,13 @@ async function irCaptureRcpChart(defId, med, opts) {
       // (pedido explícito) — se copia a los inputs reales del gráfico.
       irApplyBenchExtToChart();
     }
+  } else if (defId === 'ranking_criticidad') {
+    // Foto de la medición a reportar únicamente (no es una comparación en el
+    // tiempo como Engagement/Agotamiento/eNPS) — una fila por valor de la
+    // clasificación elegida en el formulario de Informe Resultados.
+    irSetMeds('meds', [med]);
+    const claEl = document.getElementById('rcp_cla');
+    if (claEl && opts.cla) claEl.value = opts.cla;
   } else {
     // Charts tipo meds_multi (eng_col/agot_col/enps): la medición a reportar
     // + todos los comparativos marcados, cada uno como su propia barra —
@@ -14240,7 +14275,12 @@ async function irGenerate() {
       tokens.ENPS_VALUE = (dsP && dsD) ? String(Math.round((dsP.data[enpsPrimaryIdx] ?? 0) - (dsD.data[enpsPrimaryIdx] ?? 0))) : '—';
       const imgOptimoCritico    = await irCaptureRcpChart('optimo_critico', med);
 
+      const rankingCla = document.getElementById('ir_ranking_cla')?.value || '__org__';
+      const imgRanking = await irCaptureRcpChart('ranking_criticidad', med, { cla: rankingCla });
+      tokens.CLA_LABEL = rankingCla === '__org__' ? '' : `— ${rankingCla}`;
+
       chartImages = {
+        PH_CHART_RANKING: imgRanking,
         PH_CHART_ENGAGEMENT: imgEngagement,
         PH_CHART_AGOTAMIENTO: imgAgotamiento,
         PH_CHART_4SEG: imgSeg,
@@ -14297,7 +14337,7 @@ async function irGenerate() {
     irDownloadBlob(blob, fname);
     barEl.style.width = '100%';
     const dimCount = (IR._dimItems || []).length;
-    statusEl.textContent = `✓ Informe generado (${fname}) — portada, Aplicación de la Encuesta, Engagement/Agotamiento, 4 Segmentos, Recursos y Demandas, eNPS, Óptimo vs Crítico${dimCount ? ` y ${dimCount} láminas de Resultados por Dimensión` : ''}. Ranking Criticidad + Clasificación viene en el próximo paso.`;
+    statusEl.textContent = `✓ Informe generado (${fname}) — portada, Aplicación de la Encuesta, Engagement/Agotamiento, 4 Segmentos, Recursos y Demandas, eNPS, Óptimo vs Crítico${dimCount ? `, ${dimCount} láminas de Resultados por Dimensión` : ''} y Ranking Criticidad por Clasificación.`;
   } catch (err) {
     console.error('[IR] Error:', err);
     statusEl.textContent = 'Error al generar el informe. Revisa la consola.';

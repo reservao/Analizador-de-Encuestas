@@ -1224,6 +1224,7 @@ tr:hover td { background: var(--bg); }
             <button class="btn btn-secondary btn-sm" onclick="rcReset()">↩ Cambiar archivo</button>
           </div>
           <div id="rc-sheetpicker" style="display:none"></div>
+          <div id="rc-healthcheck" style="display:none"></div>
 
           <!-- 1. Tipo de gráfico -->
           <div class="slbl" style="margin-top:0">1. Tipo de gráfico</div>
@@ -4907,6 +4908,17 @@ function rGoSub(sub) {
   if (sub === 'informe' && typeof irRefreshForm === 'function') irRefreshForm();
 }
 
+// Sub-tabs dentro de "📈 Gráficos" (Gráficos Predeterminados ↔ Gráfico Libre)
+// — los botones ya traían el onclick="rcGoTab(...)" pero la función nunca
+// había sido definida; el botón "✏️ Gráfico Libre" no hacía nada al hacer
+// click (ReferenceError silencioso en consola).
+function rcGoTab(tab) {
+  ['preset','libre'].forEach(t => {
+    document.getElementById('rc-tab-'+t).style.display = tab===t ? 'block' : 'none';
+    document.getElementById('rc-tab-btn-'+t).className = tab===t ? 'btn btn-primary' : 'btn btn-secondary';
+  });
+}
+
 let R = { headers:[], rows:[], filename:'', mediciones:[], selectedMeds:[], colOverrides:{} };
 
 // ─── SHARED UTILITY FUNCTIONS ──────────────────────────────────────────────
@@ -5269,6 +5281,19 @@ function rcColIdx(col) {
 // junto a RCP) — antes solo tenía 2 niveles (exacto + alias, sin el nivel 3
 // de búsqueda aproximada que sí tienen los otros dos módulos).
 function rColIdxFuzzy(name) {
+  // Mismo patrón que rcpDimMean/rDimMean (ver rcpDimColToNombre): el panel
+  // "Columnas detectadas" (rcpRenderHealthCheck) guarda el override de una
+  // dimensión con clave = NOMBRE de la dimensión (ej. 'Engagement'), no el
+  // código de columna que usa RC_VARS internamente (ej. 'WORK_ENGAGEMENT')
+  // — sin este paso, corregir "Engagement" desde el panel de Gráfico Libre
+  // no tenía ningún efecto sobre esa variable.
+  const nombre = rcpDimColToNombre(name);
+  if (nombre && RC.colOverrides && Object.prototype.hasOwnProperty.call(RC.colOverrides, nombre)) {
+    const forced = RC.colOverrides[nombre];
+    if (!forced) return -1; // override explícito a "no usar ninguna columna"
+    const idx = RC.headers.indexOf(forced);
+    if (idx >= 0) return idx;
+  }
   return resolveColIdx(RC.headers, name, RC.colOverrides, RC.rows);
 }
 
@@ -5368,6 +5393,37 @@ function rcProcess(wb, filename, sheetName) {
       </label>`;
   }
 
+  rcRenderVarList();
+
+  // Segmentation columns
+  const segSel = document.getElementById('rc-seg-col');
+  segSel.innerHTML = '<option value="">— Sin segmentación (total general) —</option>';
+  RC.headers.forEach((h, idx) => {
+    const uniq = uniqueValsCapped(RC.rows, idx, 200);
+    if (uniq.size >= 2 && uniq.size <= 200 && !['MEDICION','Empresa'].includes(h)) {
+      const opt = document.createElement('option');
+      opt.value = h; opt.textContent = h + ' (' + uniq.size + ' grupos)';
+      segSel.appendChild(opt);
+    }
+  });
+
+  document.getElementById('rc-upload-wrap').style.display = 'none';
+  document.getElementById('rc-config-wrap').style.display = 'block';
+  rcpRenderHealthCheck('RC');
+}
+
+// Arma los checkboxes de "3. Dimensiones o preguntas a mostrar" — separado de
+// rcProcess para poder reconstruirlo cuando un override de columna (panel
+// "Columnas detectadas", ver rcpRegisterHealthCheck('RC', ...)) hace que una
+// variable que antes no se encontraba pase a estar disponible (o viceversa).
+// Preserva qué checkboxes estaban marcados antes de reconstruir (por `col`,
+// ya que el índice `i` puede cambiar de variable entre llamadas).
+function rcRenderVarList() {
+  const prevChecked = new Set(
+    Array.from(document.querySelectorAll('#rc-var-list input[type=checkbox]:checked')).map(cb => cb.dataset.col)
+  );
+  const hadPrev = document.querySelectorAll('#rc-var-list input[type=checkbox]').length > 0;
+
   // Variable checkboxes — show known vars that exist + any unknown numeric columns
   const availableVars = RC_VARS.filter(v => {
     if (v.special) return RC.headers.some(h => /enps_cat|enps_tag|enps\.tag|enps_oficial/i.test(h)) || RC.headers.some(h => /\benps\b/i.test(h));
@@ -5391,25 +5447,10 @@ function rcProcess(wb, filename, sheetName) {
   document.getElementById('rc-var-list').innerHTML = availableVars.length
     ? availableVars.map((v,i) => `
     <label style="display:flex;align-items:center;gap:6px;padding:.3rem .5rem;font-size:12px;cursor:pointer;border-radius:3px" onmouseover="this.style.background='var(--bg)'" onmouseout="this.style.background=''">
-      <input type="checkbox" id="rcvar${i}" data-col="${escHtml(v.col)}" data-label="${escHtml(v.label)}" ${(!v.group && !v._extra)?'checked':''} style="cursor:pointer;accent-color:var(--accent)">
+      <input type="checkbox" id="rcvar${i}" data-col="${escHtml(v.col)}" data-label="${escHtml(v.label)}" ${(hadPrev ? prevChecked.has(v.col) : (!v.group && !v._extra))?'checked':''} style="cursor:pointer;accent-color:var(--accent)">
       <span>${escHtml(v.label)}</span>
     </label>`).join('')
     : '<p style="font-size:12px;color:var(--text2);padding:.5rem">No se encontraron columnas numéricas en el archivo.</p>';
-
-  // Segmentation columns
-  const segSel = document.getElementById('rc-seg-col');
-  segSel.innerHTML = '<option value="">— Sin segmentación (total general) —</option>';
-  RC.headers.forEach((h, idx) => {
-    const uniq = uniqueValsCapped(RC.rows, idx, 200);
-    if (uniq.size >= 2 && uniq.size <= 200 && !['MEDICION','Empresa'].includes(h)) {
-      const opt = document.createElement('option');
-      opt.value = h; opt.textContent = h + ' (' + uniq.size + ' grupos)';
-      segSel.appendChild(opt);
-    }
-  });
-
-  document.getElementById('rc-upload-wrap').style.display = 'none';
-  document.getElementById('rc-config-wrap').style.display = 'block';
 }
 
 function rcToggleMed(med, checked) {
@@ -7706,7 +7747,7 @@ function rcpHealthModuleObj(moduleTag) {
   // puesto desde el panel de Informe Resultados escribe en RCP.colOverrides
   // — el mismo objeto que ya usa rcpGenerate — y queda aplicado también si
   // se vuelve a la pestaña Gráficos.
-  return moduleTag === 'R' ? R : moduleTag === 'RCP' ? RCP : moduleTag === 'ROP' ? ROP : moduleTag === 'IR' ? RCP : null;
+  return moduleTag === 'R' ? R : moduleTag === 'RCP' ? RCP : moduleTag === 'ROP' ? ROP : moduleTag === 'IR' ? RCP : moduleTag === 'RC' ? RC : null;
 }
 function rcpHealthSetOverride(moduleTag, key, value) {
   const obj = rcpHealthModuleObj(moduleTag);
@@ -7714,6 +7755,12 @@ function rcpHealthSetOverride(moduleTag, key, value) {
   if (!obj.colOverrides) obj.colOverrides = {};
   if (value) obj.colOverrides[key] = value; else delete obj.colOverrides[key];
   rcpRenderHealthCheck(moduleTag);
+  // En RC (Gráfico Libre) la lista de variables disponibles se arma
+  // filtrando por lo que SÍ se detecta (ver rcRenderVarList) — si el
+  // override hace que una variable pase a encontrarse (o deje de
+  // encontrarse), tiene que aparecer/desaparecer de esa lista también, no
+  // solo quedar corregida puertas adentro en colOverrides.
+  if (moduleTag === 'RC') rcRenderVarList();
 }
 
 function rcpRenderHealthCheck(moduleTag) {
@@ -7871,6 +7918,14 @@ function rcpRenderHealthCheck(moduleTag) {
 rcpRegisterHealthCheck('R', 'r-healthcheck', true);
 rcpRegisterHealthCheck('RCP', 'rcp-healthcheck', true);
 rcpRegisterHealthCheck('IR', 'ir-healthcheck', true);
+// Gráfico Libre (RC) no tenía NINGÚN panel de este tipo — las 17 variables
+// de RC_VARS que no se detectaban en el archivo simplemente desaparecían de
+// la lista de checkboxes (ver availableVars en rcProcess), sin forma de ver
+// cuál era la columna real detectada para las que sí aparecían, ni de
+// corregir una mal detectada. Reportado por Ricardo: el control de revisar/
+// corregir columna debe existir "para todo, en todo lugar" — no solo en
+// Gráfico por Pregunta (RCP).
+rcpRegisterHealthCheck('RC', 'rc-healthcheck', true);
 
 function rcpGenerate() {
   const def = RCP.currentDef;

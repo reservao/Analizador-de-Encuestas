@@ -5976,6 +5976,7 @@ const RCP_DEFS = [
       { id:'dim',   tipo:'dim_select',   label:'Dimensión / palanca' },
       { id:'med',   tipo:'med_single',   label:'Medición a analizar' },
       { id:'seg',   tipo:'seg_col_rd',   label:'Filtrar por clasificación (opcional)' },
+      { id:'comp_med', tipo:'med_opt',   label:'Medición del comparativo (barras grises)' },
       { id:'nmin',  tipo:'nmin',         label:'N mínimo para generar (confidencialidad)' },
       { id:'altura', tipo:'altura_px',   label:'Alto del gráfico' },
     ]
@@ -9772,6 +9773,11 @@ Total: N=${q4s.n}`;
     const med     = rcpGetParam('med') || (RCP.mediciones[RCP.mediciones.length-1]);
     const segCol  = rcpGetParam('seg') || '';
     const segVal  = rcpGetParam('seg_val') || '';
+    // Comparativo opcional (barra gris, mismo color que usa Recursos y
+    // Demandas) — pedido explícito: poder comparar cada pregunta/dimensión
+    // contra una medición anterior, no solo el total de la dimensión.
+    const compMedQ = rcpGetParam('comp_med') || '';
+    const hasCompQ = !!compMedQ;
 
     const dimQ = R_DIMS.find(d => d.nombre === dimName);
     if (!dimQ) { alert('Selecciona una dimensión.'); return; }
@@ -9790,28 +9796,33 @@ Total: N=${q4s.n}`;
 
     // Promedio de la dimensión: columna pre-calculada primero; si no, promedio de
     // sub-dimensiones (Engagement); si no, promedio de todos sus ítems — mismo orden
-    // de prioridad que Tablas Excel (rDimMean).
+    // de prioridad que Tablas Excel (rDimMean). Factorizado en función para poder
+    // calcular el mismo promedio también sobre las filas del comparativo.
     const allItemsQ = (dimQ.items || []).concat((dimQ.sub || []).flatMap(s => s.items));
-    let dimAvgQ = null;
-    // Override manual (panel "Columnas detectadas") — clave = nombre de la
-    // dimensión (ej. "Engagement"), forzado por sobre las 3 prioridades de abajo.
-    const dimOverride = RCP.colOverrides && RCP.colOverrides[dimQ.nombre];
-    if (dimOverride) dimAvgQ = rcpMean(rowsQ, dimOverride);
-    if (dimAvgQ === null) {
-      for (const c of dimQ.cols) { const v = rcpMean(rowsQ, c); if (v !== null) { dimAvgQ = v; break; } }
+    function qPregDimAvg(rows) {
+      let avg = null;
+      // Override manual (panel "Columnas detectadas") — clave = nombre de la
+      // dimensión (ej. "Engagement"), forzado por sobre las 3 prioridades de abajo.
+      const dimOverride = RCP.colOverrides && RCP.colOverrides[dimQ.nombre];
+      if (dimOverride) avg = rcpMean(rows, dimOverride);
+      if (avg === null) {
+        for (const c of dimQ.cols) { const v = rcpMean(rows, c); if (v !== null) { avg = v; break; } }
+      }
+      if (avg === null && dimQ.sub && dimQ.sub.length) {
+        const subVals = dimQ.sub.map(s => {
+          for (const c of s.cols) { const v = rcpMean(rows, c); if (v !== null) return v; }
+          const itemVals = s.items.map(([qc,ql]) => rcpMeanItem(rows, qc, ql)).filter(v => v !== null);
+          return itemVals.length ? +(itemVals.reduce((a,b)=>a+b,0)/itemVals.length).toFixed(2) : null;
+        }).filter(v => v !== null);
+        if (subVals.length === dimQ.sub.length) avg = +(subVals.reduce((a,b)=>a+b,0)/subVals.length).toFixed(2);
+      }
+      if (avg === null && allItemsQ.length) {
+        const itemVals = allItemsQ.map(([qc,ql]) => rcpMeanItem(rows, qc, ql)).filter(v => v !== null);
+        if (itemVals.length) avg = +(itemVals.reduce((a,b)=>a+b,0)/itemVals.length).toFixed(2);
+      }
+      return avg;
     }
-    if (dimAvgQ === null && dimQ.sub && dimQ.sub.length) {
-      const subVals = dimQ.sub.map(s => {
-        for (const c of s.cols) { const v = rcpMean(rowsQ, c); if (v !== null) return v; }
-        const itemVals = s.items.map(([qc,ql]) => rcpMeanItem(rowsQ, qc, ql)).filter(v => v !== null);
-        return itemVals.length ? +(itemVals.reduce((a,b)=>a+b,0)/itemVals.length).toFixed(2) : null;
-      }).filter(v => v !== null);
-      if (subVals.length === dimQ.sub.length) dimAvgQ = +(subVals.reduce((a,b)=>a+b,0)/subVals.length).toFixed(2);
-    }
-    if (dimAvgQ === null && allItemsQ.length) {
-      const itemVals = allItemsQ.map(([qc,ql]) => rcpMeanItem(rowsQ, qc, ql)).filter(v => v !== null);
-      if (itemVals.length) dimAvgQ = +(itemVals.reduce((a,b)=>a+b,0)/itemVals.length).toFixed(2);
-    }
+    const dimAvgQ = qPregDimAvg(rowsQ);
 
     const itemRowsQ = allItemsQ
       .map(([qc,ql]) => ({ label: ql, value: rcpMeanItem(rowsQ, qc, ql) }))
@@ -9822,12 +9833,28 @@ Total: N=${q4s.n}`;
       return;
     }
 
+    // Comparativo: mismo cálculo (promedio de dimensión + promedio por
+    // pregunta) pero sobre las filas de `compMedQ`. Si una pregunta no existe
+    // en esa medición (o no tiene datos), su valor queda en null — Chart.js
+    // no dibuja barra para ese dato, nunca la pinta en cero.
+    let compDimAvgQ = null;
+    const compItemMapQ = new Map();
+    if (hasCompQ) {
+      const compRowsQ = rcpRowsByMed(compMedQ);
+      compDimAvgQ = qPregDimAvg(compRowsQ);
+      allItemsQ.forEach(([qc, ql]) => { compItemMapQ.set(ql, rcpMeanItem(compRowsQ, qc, ql)); });
+    }
+
     // La dimensión va primero (arriba, destacada); las preguntas debajo, en su orden
     // original — Chart.js dibuja un bar horizontal con el primer elemento del arreglo
     // arriba, así que no hace falta invertir nada.
-    const rowsQFull = [{ label: dimQ.nombre, value: dimAvgQ, isDim: true }, ...itemRowsQ];
+    const rowsQFull = [
+      { label: dimQ.nombre, value: dimAvgQ, isDim: true, compValue: hasCompQ ? compDimAvgQ : null },
+      ...itemRowsQ.map(r => ({ ...r, compValue: hasCompQ ? (compItemMapQ.get(r.label) ?? null) : null })),
+    ];
     const labelsQ = rowsQFull.map(r => r.label);
     const dataQ   = rowsQFull.map(r => r.value);
+    const dataCompQ = rowsQFull.map(r => r.compValue);
     // Misma paleta por familia de dimensión usada en el resto de la app (ver
     // DIM_COLORS/DIM_ITEM_TINTS del export de Tablas Excel) — las preguntas usan
     // el tinte claro de su propia familia, no un color genérico.
@@ -9847,10 +9874,12 @@ Total: N=${q4s.n}`;
     // campo "Alto del gráfico" (alturaParam > 0), igual que en eNPS.
     const WRAP_LEN_Q = 32;
     const alturaParam = parseInt(rcpGetParam('altura')) || 0;
-    let hAutoQ = 90; // título + paddings
+    // Con comparativo cada fila dibuja 2 barras (más la leyenda abajo) —
+    // necesita más alto por fila que una sola barra, si no quedan apretadas.
+    let hAutoQ = hasCompQ ? 120 : 90; // título + paddings (+ leyenda si hay comparativo)
     rowsQFull.forEach(r => {
       const nLines = rcpPregWrapLabel(r.label, WRAP_LEN_Q).length;
-      hAutoQ += 38 + Math.max(0, nLines - 1) * 17;
+      hAutoQ += (hasCompQ ? 54 : 38) + Math.max(0, nLines - 1) * 17;
     });
     hAutoQ = Math.max(260, hAutoQ);
     const hQ = alturaParam > 0 ? alturaParam : hAutoQ;
@@ -9903,37 +9932,59 @@ Total: N=${q4s.n}`;
       chart.$pregFontScale = s;
     }
 
+    // Con comparativo hay 2 datasets (gris = comparativo, color = medición
+    // actual) — se dibuja el valor de CADA barra que tenga dato, iterando
+    // todos los datasets en vez de asumir uno solo.
     const qValuePlugin = {
       id: 'qValuePlugin',
       afterDatasetsDraw(chart) {
         const { ctx } = chart;
         const s = chart.$pregFontScale || rcpPregFontScale(chart);
-        const meta = chart.getDatasetMeta(0);
         ctx.save();
-        meta.data.forEach((bar, i) => {
-          const v = dataQ[i];
-          if (v == null) return;
-          const isDim = rowsQFull[i].isDim;
-          const fSize = Math.max(8, Math.round((isDim ? FONT_BASE_Q.valDim : FONT_BASE_Q.valItem) * s));
-          ctx.font = (isDim ? '800 ' : '700 ') + fSize + 'px "DM Sans", sans-serif';
-          ctx.fillStyle = isDim ? '#FFFFFF' : paletteQ.text;
-          ctx.textAlign = 'right';
-          ctx.textBaseline = 'middle';
-          ctx.fillText(v.toFixed(2).replace('.',','), bar.x - 12, bar.y);
+        chart.data.datasets.forEach((ds, dIdx) => {
+          const isCompDs = hasCompQ && dIdx === 0;
+          const meta = chart.getDatasetMeta(dIdx);
+          meta.data.forEach((bar, i) => {
+            const v = ds.data[i];
+            if (v == null) return;
+            const isDim = rowsQFull[i].isDim;
+            const fSize = Math.max(8, Math.round((isDim ? FONT_BASE_Q.valDim : FONT_BASE_Q.valItem) * s * (isCompDs ? 0.85 : 1)));
+            ctx.font = (isDim ? '800 ' : '700 ') + fSize + 'px "DM Sans", sans-serif';
+            ctx.fillStyle = isCompDs ? '#555555' : (isDim ? '#FFFFFF' : paletteQ.text);
+            ctx.textAlign = 'right';
+            ctx.textBaseline = 'middle';
+            ctx.fillText(v.toFixed(2).replace('.',','), bar.x - 12, bar.y);
+          });
         });
         ctx.restore();
       }
     };
 
+    // La barra del comparativo (gris, igual color que Recursos y Demandas) va
+    // PRIMERO en el arreglo de datasets — misma convención ya usada ahí para
+    // que quede ordenada de forma consistente dentro de cada fila.
+    const datasetsQ = [];
+    if (hasCompQ) {
+      datasetsQ.push({
+        label: compMedQ + ' (comparativo)',
+        data: dataCompQ,
+        backgroundColor: 'rgba(170,170,170,0.65)', borderColor: 'rgba(130,130,130,0.8)', borderWidth: 0,
+        borderRadius: {topLeft:0,topRight:6,bottomLeft:0,bottomRight:6}, borderSkipped: false,
+        barPercentage: 0.6, categoryPercentage: 0.8, order: 2,
+      });
+    }
+    datasetsQ.push({
+      label: labelCtxQ || med,
+      data: dataQ, backgroundColor: colorsQ,
+      borderRadius: {topLeft:0,topRight:6,bottomLeft:0,bottomRight:6}, borderSkipped: false,
+      barPercentage: hasCompQ ? 0.6 : 0.7, categoryPercentage: 0.8, order: 3,
+    });
+
     chartCfg = {
       type: 'bar',
       data: {
         labels: labelsQ,
-        datasets: [{
-          data: dataQ, backgroundColor: colorsQ,
-          borderRadius: {topLeft:0,topRight:6,bottomLeft:0,bottomRight:6}, borderSkipped: false,
-          barPercentage: 0.7, categoryPercentage: 0.8,
-        }]
+        datasets: datasetsQ,
       },
       options: {
         indexAxis: 'y',
@@ -9942,7 +9993,9 @@ Total: N=${q4s.n}`;
         onResize: (chart) => { rcpPregApplyFontScale(chart); chart.update('none'); },
         plugins: {
           title: { display: dimHeaderMode ? true : !rcpHideTitle, text: dimHeaderMode ? dimQ.nombre.toUpperCase() : titleQ, font:{size:FONT_BASE_Q.title,weight:'bold'}, color: dimHeaderMode ? '#1E88E5' : '#1A1916', padding:{bottom:12} },
-          legend: { display: false },
+          // Leyenda solo cuando hay comparativo — sin él, se ve exactamente
+          // igual que antes (pedido explícito).
+          legend: { display: hasCompQ, position: 'bottom', labels: { boxWidth: 14, font: { size: FONT_BASE_Q.xtick } } },
           tooltip: { callbacks: { label: ctx => ctx.parsed.x!=null ? ctx.parsed.x.toFixed(2) : '—' } },
         },
         scales: {
@@ -14412,12 +14465,16 @@ async function irCaptureRcpChart(defId, med, opts) {
   const medSingle = document.getElementById('rcp_med');
   if (medSingle) {
     medSingle.value = med;
-    // Comparativo en gris (solo lo soporta recursos_demandas, vía el param
-    // 'comp_med' — ver RCP_DEFS) — se usa la medición de comparación más
-    // reciente que el usuario haya marcado, si marcó alguna.
+    // Comparativo en gris (recursos_demandas y grafico_por_pregunta, vía el
+    // param 'comp_med' — ver RCP_DEFS) — se usa la medición de comparación
+    // más reciente que el usuario haya marcado, si marcó alguna. Siempre se
+    // fija explícitamente (incluso a '' cuando no hay comparativo) para no
+    // arrastrar el valor que haya dejado una captura anterior en la misma
+    // generación del informe — mismo tipo de bug ya encontrado con el ancho
+    // "pegajoso" de Recursos y Demandas.
     const compMedEl = document.getElementById('rcp_comp_med');
-    if (compMedEl && opts.compareMeds && opts.compareMeds.length) {
-      compMedEl.value = opts.compareMeds[opts.compareMeds.length - 1];
+    if (compMedEl) {
+      compMedEl.value = (opts.compareMeds && opts.compareMeds.length) ? opts.compareMeds[opts.compareMeds.length - 1] : '';
     }
     // Líneas "Óptimo Organizacional" (alto Engagement + bajo Agotamiento) y
     // "Crítico Organizacional" (bajo Engagement + alto Agotamiento) en
@@ -14670,8 +14727,14 @@ async function irGenerate() {
       }
       // Fórmula ajustada a los 2 puntos de referencia de Ricardo:
       // Engagement (10 barras) → 778×606, Agotamiento (5 barras) → 500×382.
+      // Con comparativo (barra gris extra por fila + leyenda abajo) se
+      // necesita bastante más alto — Ricardo lo describió como "Engagement
+      // pasa de 10 a 20 barras" — por eso el alto NO se achica para no
+      // perder la legibilidad recién aprobada; el ancho no cambia porque las
+      // barras siguen siendo horizontales, lo que crece es el alto de fila.
+      const hasCompIR = compareMeds && compareMeds.length > 0;
       const irDimAncho = nBars => Math.round(222 + 55.6 * nBars);
-      const irDimAlto  = nBars => Math.round(158 + 44.8 * nBars);
+      const irDimAlto  = nBars => Math.round((hasCompIR ? 220 : 158) + (hasCompIR ? 70 : 44.8) * nBars);
 
       statusEl.textContent = 'Generando Resultados por Dimensión...';
       const eaDims    = R_DIMS.filter(d => d.nombre === 'Engagement' || d.nombre === 'Agotamiento');
@@ -14691,7 +14754,7 @@ async function irGenerate() {
           const dim = eaDims[i];
           const nBars = irDimNBars(dim);
           const img = await irCaptureRcpChart('grafico_por_pregunta', med, {
-            dim: dim.nombre, ancho: irDimAncho(nBars), altura: irDimAlto(nBars),
+            dim: dim.nombre, ancho: irDimAncho(nBars), altura: irDimAlto(nBars), compareMeds,
           });
           if (img) eaImgs[i === 0 ? 'PH_CHART_DIM_EA1' : 'PH_CHART_DIM_EA2'] = img;
         }
@@ -14715,7 +14778,7 @@ async function irGenerate() {
             const maxNBars = Math.max(...group.map(irDimNBars));
             const anchoG = irDimAncho(maxNBars), altoG = irDimAlto(maxNBars);
             for (const dim of group) {
-              const img = await irCaptureRcpChart('grafico_por_pregunta', med, { dim: dim.nombre, ancho: anchoG, altura: altoG });
+              const img = await irCaptureRcpChart('grafico_por_pregunta', med, { dim: dim.nombre, ancho: anchoG, altura: altoG, compareMeds });
               if (img) dimItems.push({ dim, img });
             }
           }

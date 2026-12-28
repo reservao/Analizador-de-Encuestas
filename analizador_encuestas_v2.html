@@ -8431,6 +8431,26 @@ function rcpGenerate() {
     }
     const labels = dims.map(d => d.label);
 
+    // Ancho/alto propios de este gráfico — antes NO se fijaban acá, así que
+    // heredaba lo que haya dejado puesto el ÚLTIMO tipo de gráfico generado
+    // (el ancho explícitamente no se resetea al cambiar de tipo de gráfico
+    // en la pestaña Gráficos — es una preferencia del usuario — y el alto sí
+    // se resetea a 460px por defecto, pero ninguno de los dos es el tamaño
+    // "natural" de ESTE gráfico). En el Informe de Resultados esto generaba
+    // un gráfico angosto y aplastado en la lámina (reportado con una
+    // comparación directa: exportado manualmente a 950×348 se ve ancho y
+    // nítido ocupando casi todo el ancho de la lámina; generado por el
+    // informe salía centrado con márgenes blancos a los lados porque heredaba
+    // el ancho que había dejado Engagement/Agotamiento, mucho más angosto en
+    // relación a su alto). Con 12 palancas fijas, este gráfico siempre luce
+    // mejor ancho y bajo — se fija un tamaño propio en vez de heredar nada.
+    const rdCanvasEl    = document.getElementById('rcp-canvas');
+    const rdCanvasInner = document.getElementById('rcp-canvas-inner');
+    const rdUseW = Math.max(950, dims.length * 80);
+    const rdUseH = Math.round(rdUseW * 0.39); // mismo aspect ancho/bajo que la referencia de Ricardo (950×348 ≈ 0.366), con un poco más de alto de margen por si la leyenda trae Óptimo+Crítico+Benchmark a la vez
+    if (rdCanvasInner) { rdCanvasInner.style.width = rdUseW+'px'; rdCanvasInner.style.height = rdUseH+'px'; rdCanvasInner.style.minHeight = rdUseH+'px'; }
+    if (rdCanvasEl) { rdCanvasEl.style.height = rdUseH+'px'; rdCanvasEl.style.minHeight = rdUseH+'px'; }
+
     // Main rows
     let mainRows = rcpRowsByMed(med);
     if(segCol && segVal) {

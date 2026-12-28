@@ -1683,11 +1683,15 @@ tr:hover td { background: var(--bg); }
 
         <h3 style="margin-top:1.25rem;margin-bottom:.35rem">Ranking Criticidad por Clasificación</h3>
         <p style="margin:0 0 .5rem;font-size:12px;color:var(--text2)">
-          Elige por qué columna agrupar la lámina "Ranking Criticidad" (ej. Gerencia, Área). Se calcula sobre
-          la medición a reportar; si marcaste comparativos arriba, no se incluyen acá (es una foto del
-          presente, no una comparación en el tiempo).
+          Elige por qué columnas agrupar el "Ranking Criticidad" (ej. Gerencia, Área) — se genera una lámina por
+          cada una marcada. Se calcula sobre la medición a reportar; si marcaste comparativos arriba, no se
+          incluyen acá (es una foto del presente, no una comparación en el tiempo).
         </p>
-        <select id="ir_ranking_cla" style="padding:7px 9px;font-size:13px;border:1px solid var(--border);border-radius:var(--radius-sm);background:var(--surface);color:var(--text);max-width:420px;margin-bottom:1rem"></select>
+        <div style="display:flex;gap:10px;margin-bottom:6px">
+          <button type="button" class="btn btn-sm" onclick="irSetAllRankingCla(true)" style="font-size:11px;padding:4px 10px">Marcar todas</button>
+          <button type="button" class="btn btn-sm" onclick="irSetAllRankingCla(false)" style="font-size:11px;padding:4px 10px">Desmarcar todas</button>
+        </div>
+        <div id="ir-ranking-cla-list" style="display:grid;grid-template-columns:repeat(auto-fill,minmax(220px,1fr));gap:4px 16px;margin-bottom:1rem"></div>
 
         <div style="margin-top:1rem;display:flex;align-items:center;gap:10px">
           <button class="btn btn-primary" id="ir-generate-btn" onclick="irGenerate()">⬇ Generar Informe (.pptx)</button>
@@ -6579,10 +6583,29 @@ function rcpBack() {
 // Compartida por renderRcpParams (param 'seg_col'/'cla') e Informe Resultados
 // (selector "Ranking Criticidad por Clasificación") para no duplicar este
 // filtro en dos lados y arriesgar que diverjan (ver trampa #9 en CLAUDE.md).
+// Nombres exactos de dimensión/sub-dimensión de R_DIMS (ej. "Engagement",
+// "Agotamiento", "Vigor") — se arman una sola vez y se excluyen por
+// coincidencia EXACTA normalizada (no por prefijo) para no colar columnas
+// agregadas de puntaje (1-6) como si fueran una clasificación categórica,
+// sin bloquear nombres de clasificación real que solo se PARECEN (ver
+// trampa #9 en CLAUDE.md — mismo criterio ya usado en ropBuildFilters).
+let _rcpDimExactNamesCache = null;
+function rcpDimExactNames() {
+  if (_rcpDimExactNamesCache) return _rcpDimExactNamesCache;
+  const set = new Set();
+  (R_DIMS || []).forEach(d => {
+    (d.cols || []).forEach(c => set.add(rcpNorm(c)));
+    (d.sub || []).forEach(s => (s.cols || []).forEach(c => set.add(rcpNorm(c))));
+  });
+  _rcpDimExactNamesCache = set;
+  return set;
+}
 function rcpClaCols() {
+  const dimNames = rcpDimExactNames();
   return RCP.headers.filter((h,idx)=>{
     if (RCP.medCol !== '__single__' && h === RCP.medCol) return false;
     if (!h || h.length > 72) return false;
+    if (/^id$/i.test(h) || dimNames.has(rcpNorm(h))) return false;
     const uniq=uniqueValsCapped(RCP.rows, idx, 200);
     if (uniq.size<2 || uniq.size>200) return false;
     if ([...uniq].every(v=>v==='0'||v==='1')) return false;
@@ -13704,16 +13727,34 @@ function irGetCompareMeds() {
   return Array.from(document.querySelectorAll('[id^="ir_compare_"]:checked')).map(cb => cb.value);
 }
 
-// Columna de clasificación para agrupar la lámina "Ranking Criticidad" —
+// Columnas de clasificación para agrupar la lámina "Ranking Criticidad" —
 // reutiliza rcpClaCols() (mismo filtro que usa el param 'cla' de ese gráfico
 // en 📈 Gráficos) para no duplicar ni desalinear esa lista (ver trampa #9).
+// Normalmente se pide el ranking para TODAS las clasificaciones a la vez
+// (ej. por Gerencia Y por Área), por eso son checkboxes (una lámina por cada
+// una marcada) y no un selector de una sola opción — quedan todas marcadas
+// por defecto.
 function irRenderRankingCla() {
-  const sel = document.getElementById('ir_ranking_cla');
-  if (!sel || !RCP.headers || !RCP.headers.length) return;
+  const container = document.getElementById('ir-ranking-cla-list');
+  if (!container || !RCP.headers || !RCP.headers.length) return;
   const claCols = rcpClaCols();
-  sel.innerHTML = `<option value="__org__">— Sin agrupar (total general) —</option>`
-    + claCols.map(c => `<option value="${escJsAttr(c)}">${escHtml(c)}</option>`).join('');
-  if (claCols.length) sel.value = claCols[0];
+  const rows = [{ value: '__org__', label: '— Total general (sin agrupar) —', checked: false }]
+    .concat(claCols.map(c => ({ value: c, label: c, checked: true })));
+  container.innerHTML = rows.map((r, i) => `
+    <label style="display:flex;align-items:center;gap:8px;font-size:12px;color:var(--text2);cursor:pointer">
+      <input type="checkbox" id="ir_ranking_cla_${i}" value="${escJsAttr(r.value)}" ${r.checked ? 'checked' : ''}
+        style="width:14px;height:14px;cursor:pointer;accent-color:var(--accent)">
+      ${escHtml(r.label)}
+    </label>`).join('');
+}
+function irSetAllRankingCla(checked) {
+  document.querySelectorAll('[id^="ir_ranking_cla_"]').forEach(cb => { cb.checked = checked; });
+}
+// Clasificaciones marcadas, en el mismo orden en que se muestran (total
+// general primero si está marcado, luego cada columna) — una lámina por cada
+// una, vía irExpandSlide (igual que Resultados por Dimensión).
+function irGetRankingClas() {
+  return Array.from(document.querySelectorAll('[id^="ir_ranking_cla_"]:checked')).map(cb => cb.value);
 }
 
 // Benchmark externo (valores manuales por palanca, reutiliza el mismo
@@ -14447,12 +14488,20 @@ async function irGenerate() {
       tokens.ENPS_VALUE = (dsP && dsD) ? String(Math.round((dsP.data[enpsPrimaryIdx] ?? 0) - (dsD.data[enpsPrimaryIdx] ?? 0))) : '—';
       const imgOptimoCritico    = await irCaptureRcpChart('optimo_critico', med);
 
-      const rankingCla = document.getElementById('ir_ranking_cla')?.value || '__org__';
-      const imgRanking = await irCaptureRcpChart('ranking_criticidad', med, { cla: rankingCla });
-      tokens.CLA_LABEL = rankingCla === '__org__' ? '' : `— ${rankingCla}`;
+      // Ranking Criticidad: una lámina POR CADA clasificación marcada (ej.
+      // Gerencia y Área al mismo tiempo), no solo una — se capturan todas acá
+      // y se insertan duplicando la lámina maestra (ver expandFn más abajo),
+      // igual que Resultados por Dimensión.
+      statusEl.textContent = 'Generando Ranking Criticidad...';
+      const rankingClas = irGetRankingClas();
+      const rankingItems = [];
+      for (const cla of rankingClas) {
+        const img = await irCaptureRcpChart('ranking_criticidad', med, { cla });
+        if (img) rankingItems.push({ cla, img });
+      }
+      IR._rankingItems = rankingItems; // usado por expandFn más abajo
 
       chartImages = {
-        PH_CHART_RANKING: imgRanking,
         PH_CHART_ENGAGEMENT: imgEngagement,
         PH_CHART_AGOTAMIENTO: imgAgotamiento,
         PH_CHART_4SEG: imgSeg,
@@ -14508,6 +14557,16 @@ async function irGenerate() {
         return { tokens: {}, images, removeImages };
       });
       if (n) statusEl.textContent = `Insertando ${n} lámina${n === 1 ? '' : 's'} de Resultados por Dimensión (${slotCount} por lámina)...`;
+
+      // Ranking Criticidad: una lámina por cada clasificación marcada en el
+      // formulario (ej. Gerencia, Área, ... al mismo tiempo) — se duplica la
+      // lámina maestra PH_CHART_RANKING una vez por cada una, con su propio
+      // {{CLA_LABEL}} en el título.
+      const nRanking = await irExpandSlide(zip, 'PH_CHART_RANKING', IR._rankingItems || [], (item) => ({
+        tokens: { CLA_LABEL: item.cla === '__org__' ? '' : `— ${item.cla}` },
+        images: { PH_CHART_RANKING: item.img },
+      }));
+      if (nRanking) statusEl.textContent = `Insertando ${nRanking} lámina${nRanking === 1 ? '' : 's'} de Ranking Criticidad...`;
     });
     barEl.style.width = '90%';
 
@@ -14515,7 +14574,8 @@ async function irGenerate() {
     irDownloadBlob(blob, fname);
     barEl.style.width = '100%';
     const dimCount = (IR._dimItems || []).length;
-    statusEl.textContent = `✓ Informe generado (${fname}) — portada, Aplicación de la Encuesta, Engagement/Agotamiento, 4 Segmentos, Recursos y Demandas, eNPS, Óptimo vs Crítico${dimCount ? `, ${dimCount} láminas de Resultados por Dimensión` : ''} y Ranking Criticidad por Clasificación.`;
+    const rankingCount = (IR._rankingItems || []).length;
+    statusEl.textContent = `✓ Informe generado (${fname}) — portada, Aplicación de la Encuesta, Engagement/Agotamiento, 4 Segmentos, Recursos y Demandas, eNPS, Óptimo vs Crítico${dimCount ? `, ${dimCount} láminas de Resultados por Dimensión` : ''}${rankingCount ? ` y ${rankingCount} lámina${rankingCount === 1 ? '' : 's'} de Ranking Criticidad por Clasificación` : ''}.`;
   } catch (err) {
     console.error('[IR] Error:', err);
     statusEl.textContent = 'Error al generar el informe. Revisa la consola.';

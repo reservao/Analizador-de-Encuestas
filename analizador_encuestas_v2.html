@@ -9874,12 +9874,13 @@ Total: N=${q4s.n}`;
     // campo "Alto del gráfico" (alturaParam > 0), igual que en eNPS.
     const WRAP_LEN_Q = 32;
     const alturaParam = parseInt(rcpGetParam('altura')) || 0;
-    // Con comparativo cada fila dibuja 2 barras (más la leyenda abajo) —
-    // necesita más alto por fila que una sola barra, si no quedan apretadas.
-    let hAutoQ = hasCompQ ? 120 : 90; // título + paddings (+ leyenda si hay comparativo)
+    // Con comparativo cada fila dibuja 2 barras pegadas (sin espacio entre
+    // ellas, solo entre preguntas) — necesita algo más de alto por fila que
+    // una sola barra, pero no el doble, y la leyenda agrega espacio abajo.
+    let hAutoQ = hasCompQ ? 110 : 90; // título + paddings (+ leyenda si hay comparativo)
     rowsQFull.forEach(r => {
       const nLines = rcpPregWrapLabel(r.label, WRAP_LEN_Q).length;
-      hAutoQ += (hasCompQ ? 54 : 38) + Math.max(0, nLines - 1) * 17;
+      hAutoQ += (hasCompQ ? 44 : 38) + Math.max(0, nLines - 1) * 17;
     });
     hAutoQ = Math.max(260, hAutoQ);
     const hQ = alturaParam > 0 ? alturaParam : hAutoQ;
@@ -9942,7 +9943,7 @@ Total: N=${q4s.n}`;
         const s = chart.$pregFontScale || rcpPregFontScale(chart);
         ctx.save();
         chart.data.datasets.forEach((ds, dIdx) => {
-          const isCompDs = hasCompQ && dIdx === 0;
+          const isCompDs = hasCompQ && dIdx === 1;
           const meta = chart.getDatasetMeta(dIdx);
           meta.data.forEach((bar, i) => {
             const v = ds.data[i];
@@ -9960,25 +9961,27 @@ Total: N=${q4s.n}`;
       }
     };
 
-    // La barra del comparativo (gris, igual color que Recursos y Demandas) va
-    // PRIMERO en el arreglo de datasets — misma convención ya usada ahí para
-    // que quede ordenada de forma consistente dentro de cada fila.
-    const datasetsQ = [];
+    // La barra base (medición actual) va PRIMERO en el arreglo de datasets —
+    // en un bar horizontal agrupado, el orden del arreglo define la posición
+    // dentro de cada fila: primero = arriba, la del comparativo (gris) queda
+    // debajo, pegada a la base (pedido explícito, sin espacio entre ambas —
+    // barPercentage:1 en las dos elimina el hueco; categoryPercentage deja el
+    // espacio solo ENTRE preguntas, no entre base y comparativo de una misma).
+    const datasetsQ = [{
+      label: labelCtxQ || med,
+      data: dataQ, backgroundColor: colorsQ,
+      borderRadius: {topLeft:0,topRight:6,bottomLeft:0,bottomRight:6}, borderSkipped: false,
+      barPercentage: 1.0, categoryPercentage: hasCompQ ? 0.75 : 0.8, order: 2,
+    }];
     if (hasCompQ) {
       datasetsQ.push({
         label: compMedQ + ' (comparativo)',
         data: dataCompQ,
         backgroundColor: 'rgba(170,170,170,0.65)', borderColor: 'rgba(130,130,130,0.8)', borderWidth: 0,
         borderRadius: {topLeft:0,topRight:6,bottomLeft:0,bottomRight:6}, borderSkipped: false,
-        barPercentage: 0.6, categoryPercentage: 0.8, order: 2,
+        barPercentage: 1.0, categoryPercentage: 0.75, order: 3,
       });
     }
-    datasetsQ.push({
-      label: labelCtxQ || med,
-      data: dataQ, backgroundColor: colorsQ,
-      borderRadius: {topLeft:0,topRight:6,bottomLeft:0,bottomRight:6}, borderSkipped: false,
-      barPercentage: hasCompQ ? 0.6 : 0.7, categoryPercentage: 0.8, order: 3,
-    });
 
     chartCfg = {
       type: 'bar',
@@ -14734,7 +14737,7 @@ async function irGenerate() {
       // barras siguen siendo horizontales, lo que crece es el alto de fila.
       const hasCompIR = compareMeds && compareMeds.length > 0;
       const irDimAncho = nBars => Math.round(222 + 55.6 * nBars);
-      const irDimAlto  = nBars => Math.round((hasCompIR ? 220 : 158) + (hasCompIR ? 70 : 44.8) * nBars);
+      const irDimAlto  = nBars => Math.round((hasCompIR ? 200 : 158) + (hasCompIR ? 54 : 44.8) * nBars);
 
       statusEl.textContent = 'Generando Resultados por Dimensión...';
       const eaDims    = R_DIMS.filter(d => d.nombre === 'Engagement' || d.nombre === 'Agotamiento');

@@ -8698,9 +8698,17 @@ function rcpGenerate() {
     function enpsCalc(rows){
       const cats=rows.map(r=>enpsCategory(tagIdx>=0?r[tagIdx]:null)).filter(Boolean);
       const n=cats.length||1;
-      return{ p:+(cats.filter(c=>c==='p').length/n*100).toFixed(1),
-              n:+(cats.filter(c=>c==='n').length/n*100).toFixed(1),
-              d:+(cats.filter(c=>c==='d').length/n*100).toFixed(1) };
+      // Sin redondear acá: p+n+d son fracciones exactas de n y por construcción
+      // suman 100 — si cada una se redondea por separado (antes .toFixed(1))
+      // la barra apilada termina sumando 99.x o 100.x, y la barra visualmente
+      // no llega al 100% del eje aunque las etiquetas redondeadas sí sumen
+      // 100% (reportado: "las barras del eNPS terminan cerca de 99%"). El
+      // redondeo para mostrar el texto ya lo hace aparte el plugin que dibuja
+      // las etiquetas (ver 'txt' más abajo), así que acá se guarda el valor
+      // completo para que el ancho apilado real siempre llegue a 100.
+      return{ p:cats.filter(c=>c==='p').length/n*100,
+              n:cats.filter(c=>c==='n').length/n*100,
+              d:cats.filter(c=>c==='d').length/n*100 };
     }
 
     // Build groups
@@ -8732,6 +8740,14 @@ function rcpGenerate() {
     if(hideLow && nmin>0) groups = groups.filter(g=>g.n>=nmin);
     groups = rcpEnpsSort(groups, sortVal);
     if(!groups.length){ alert('No hay datos para generar el gráfico.'); return; }
+
+    // Medición destacada en el Informe de Resultados (RCP._irPrimaryMed, ver
+    // irCaptureRcpChart) — fila más alta + etiqueta en azul marino, el resto
+    // en gris, pedido explícito con un ejemplo de referencia. Fuera del
+    // informe (pestaña Gráficos) RCP._irPrimaryMed queda null y todas las
+    // filas se ven iguales, como antes.
+    const irPrimaryMed = RCP._irPrimaryMed || null;
+    const isPrimaryRow = groups.map(g => !!irPrimaryMed && g.baseLabel === irPrimaryMed);
 
     // Store state for click-to-hide and refresh
     RCP._enpsState = {
@@ -8889,17 +8905,83 @@ function rcpGenerate() {
       }
     };
 
+    // Fila destacada más alta (misma barThickness en los 3 datasets
+    // apilados para que no se desalineen entre sí) — el resto, más fina.
+    const enpsBarThickness = irPrimaryMed ? groups.map((g,i) => isPrimaryRow[i] ? 42 : 24) : undefined;
+
     const ds=[
-      {label:'Detractores', data:detrD,  backgroundColor:RCP_COLORS.detractor.bg,  borderColor:RCP_COLORS.detractor.border, borderWidth:0},
-      {label:'Neutros',     data:neutroD, backgroundColor:RCP_COLORS.neutro.bg,    borderColor:RCP_COLORS.neutro.border,    borderWidth:0},
-      {label:'Promotores',  data:promoD,  backgroundColor:RCP_COLORS.promotor.bg,  borderColor:RCP_COLORS.promotor.border,  borderWidth:0},
+      {label:'Detractores', data:detrD,  backgroundColor:RCP_COLORS.detractor.bg,  borderColor:RCP_COLORS.detractor.border, borderWidth:0, barThickness:enpsBarThickness},
+      {label:'Neutros',     data:neutroD, backgroundColor:RCP_COLORS.neutro.bg,    borderColor:RCP_COLORS.neutro.border,    borderWidth:0, barThickness:enpsBarThickness},
+      {label:'Promotores',  data:promoD,  backgroundColor:RCP_COLORS.promotor.bg,  borderColor:RCP_COLORS.promotor.border,  borderWidth:0, barThickness:enpsBarThickness},
       ...benchDs
     ];
+
+    // Plugin: un círculo con el eNPS (%Promotores-%Detractores) de CADA
+    // medición, alineado con su fila (antes solo había un círculo con el
+    // eNPS de la lámina completa, fijo en la plantilla .pptx — no servía
+    // cuando hay comparativos con años anteriores) + fórmula al pie,
+    // siguiendo el ejemplo de referencia que mandó el cliente. Solo se activa
+    // en modo Informe Resultados (irPrimaryMed) para no cambiar la vista de
+    // la pestaña Gráficos.
+    const enpsSideBadges = {
+      id: 'enpsSideBadges',
+      afterDatasetsDraw(chart) {
+        if (!irPrimaryMed) return;
+        const { ctx, chartArea } = chart;
+        const yScale = chart.scales.y;
+        if (!yScale || !chartArea) return;
+        const cx = chartArea.right + 62;
+        ctx.save();
+        ctx.font = '800 ' + rcpFsTitle(15) + 'px "DM Sans", sans-serif';
+        ctx.fillStyle = '#1E88E5';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'alphabetic';
+        ctx.fillText('eNPS', cx, chartArea.top - 10);
+        groups.forEach((g, i) => {
+          if (nmin > 0 && g.n < nmin) return; // confidencial: sin dato, sin círculo
+          const py = yScale.getPixelForTick(i);
+          const primary = isPrimaryRow[i];
+          const val = Math.round((g.e.p || 0) - (g.e.d || 0));
+          const r = primary ? 32 : 26;
+          ctx.beginPath();
+          ctx.arc(cx, py, r, 0, Math.PI * 2);
+          ctx.fillStyle = primary ? '#13294B' : '#9AA3AF';
+          ctx.fill();
+          ctx.fillStyle = '#FFFFFF';
+          ctx.font = '800 ' + rcpFsValue(primary ? 14 : 12) + 'px "DM Sans", sans-serif';
+          ctx.textAlign = 'center';
+          ctx.textBaseline = 'middle';
+          ctx.fillText(val + '%', cx, py);
+        });
+        ctx.restore();
+      },
+      afterDraw(chart) {
+        if (!irPrimaryMed) return;
+        const { ctx } = chart;
+        const parts = [
+          { t: 'eNPS', c: '#333' }, { t: ' = ', c: '#333' },
+          { t: '% Promotores', c: RCP_COLORS.promotor.border },
+          { t: ' − ', c: '#333' },
+          { t: '% Detractores', c: RCP_COLORS.detractor.border },
+        ];
+        ctx.save();
+        ctx.font = '700 ' + rcpFsAxis(12) + 'px "DM Sans", sans-serif';
+        ctx.textBaseline = 'alphabetic';
+        const widths = parts.map(p => ctx.measureText(p.t).width);
+        const totalW = widths.reduce((a, b) => a + b, 0);
+        let x = chart.width - totalW - 8;
+        const y = chart.height - 8;
+        ctx.textAlign = 'left';
+        parts.forEach((p, i) => { ctx.fillStyle = p.c; ctx.fillText(p.t, x, y); x += widths[i]; });
+        ctx.restore();
+      }
+    };
 
     const baseOpts = rcpBaseOptions(def.nombre, true);
     chartCfg = { type:'bar', data:{labels, datasets:ds}, options:{
       ...baseOpts,
       indexAxis: 'y',
+      layout: irPrimaryMed ? { padding: { top: 28, right: 110, bottom: 26, left: 0 } } : undefined,
       onClick: (event, elements, chart) => {
         const state = RCP._enpsState;
         if(!state) return;
@@ -8938,7 +9020,8 @@ function rcpGenerate() {
             ticks:{callback:v=>v+'%', font:{size:rcpFsAxis(10)}, color:'#333'} },
         y:{ stacked:true, grid:{display:false}, border:{display:false},
             ticks:{
-              font:{size:tickFontSize}, color:'#333',
+              font: irPrimaryMed ? (ctx => ({ size: tickFontSize, weight: isPrimaryRow[ctx.index] ? '800' : '500' })) : {size:tickFontSize},
+              color: irPrimaryMed ? (ctx => isPrimaryRow[ctx.index] ? '#13294B' : '#9AA3AF') : '#333',
               callback: function(val) {
                 const lbl = this.getLabelForValue(val) || '';
                 if(lbl.length <= 26) return lbl;
@@ -8953,7 +9036,7 @@ function rcpGenerate() {
               }
             }}
       }
-    }, plugins:[enpsValueLabels] };
+    }, plugins:[enpsValueLabels, enpsSideBadges] };
 
   } else if(def.id==='ranking_criticidad') {
     const meds = Array.isArray(rcpGetParam('meds')) ? rcpGetParam('meds') : (rcpGetParam('meds') ? [rcpGetParam('meds')] : RCP.mediciones);
@@ -9655,7 +9738,16 @@ Total: N=${q4s.n}`;
     // que se generó (automático o manual); 900 es el ancho por defecto del
     // slider "Ancho" — referencia estable que no depende de medidas de layout
     // tomadas antes de que el canvas termine de acomodarse a su contenedor.
-    const FONT_BASE_Q = { title:rcpFsTitle(14), xtick:rcpFsAxis(10), ytick:rcpFsAxis(11), valDim:rcpFsValue(15), valItem:rcpFsValue(13) };
+    // Modo "encabezado de dimensión": activado solo durante la captura de
+    // Resultados por Dimensión para el Informe de Resultados (RCP._dimHeaderStyle,
+    // ver irGenerate) — esa lámina muestra 2-3 dimensiones distintas por
+    // columna y el único título fijo de la lámina ("Resultados por
+    // Dimensión") no distingue cuál es cuál; el título propio del gráfico
+    // venía oculto siempre (rcpHideTitle) para no duplicar el título en el
+    // resto de láminas donde sí hay un solo gráfico. Acá se fuerza a mostrarlo,
+    // más grande y en mayúscula, igual que la referencia que mandó el cliente.
+    const dimHeaderMode = !!RCP._dimHeaderStyle;
+    const FONT_BASE_Q = { title:rcpFsTitle(dimHeaderMode ? 24 : 14), xtick:rcpFsAxis(10), ytick:rcpFsAxis(11), valDim:rcpFsValue(15), valItem:rcpFsValue(13) };
     const BASE_W_Q = 900;
     function rcpPregFontScale(chart) {
       const h = chart.height || baseHQ;
@@ -9710,7 +9802,7 @@ Total: N=${q4s.n}`;
         layout: { padding: { top: 10, bottom: 10, left: 10, right: 44 } },
         onResize: (chart) => { rcpPregApplyFontScale(chart); chart.update('none'); },
         plugins: {
-          title: { display: !rcpHideTitle, text: titleQ, font:{size:FONT_BASE_Q.title,weight:'bold'}, color:'#1A1916', padding:{bottom:12} },
+          title: { display: dimHeaderMode ? true : !rcpHideTitle, text: dimHeaderMode ? dimQ.nombre.toUpperCase() : titleQ, font:{size:FONT_BASE_Q.title,weight:'bold'}, color: dimHeaderMode ? '#1E88E5' : '#1A1916', padding:{bottom:12} },
           legend: { display: false },
           tooltip: { callbacks: { label: ctx => ctx.parsed.x!=null ? ctx.parsed.x.toFixed(2) : '—' } },
         },
@@ -13889,9 +13981,17 @@ async function irSwapPlaceholderImage(zip, slidePath, placeholderName, dataUrl) 
       newCx = Math.round(newCx * scale);
     }
     const newOffX = offX + Math.round((cx - newCx) / 2);
+    // Centrado vertical: antes el recorte/ajuste de alto solo recentraba en
+    // X y dejaba offY fijo (ancla arriba) — un gráfico con pocas filas (ej.
+    // una dimensión de 3-4 preguntas) termina con una imagen más baja que el
+    // cuadro original de la plantilla, y quedaba pegado arriba con todo el
+    // espacio sobrante abajo (reportado en "Resultados por Dimensión": "los
+    // gráficos están comprimidos arriba a la izquierda, en vez de cada uno
+    // centrado"). Ahora se reparte esa diferencia arriba/abajo por igual.
+    const newOffY = offY + Math.round((origCy - newCy) / 2);
 
     picBlock = picBlock
-      .replace(`<a:off x="${offMatch[1]}" y="${offMatch[2]}"/>`, `<a:off x="${newOffX}" y="${offY}"/>`)
+      .replace(`<a:off x="${offMatch[1]}" y="${offMatch[2]}"/>`, `<a:off x="${newOffX}" y="${newOffY}"/>`)
       .replace(`<a:ext cx="${extMatch[1]}" cy="${extMatch[2]}"/>`, `<a:ext cx="${newCx}" cy="${newCy}"/>`);
   }
   // Escribir siempre de vuelta (al menos el srcRect ya se sacó arriba, haya
@@ -14190,13 +14290,20 @@ async function irCaptureRcpChart(defId, med, opts) {
     // medición, así que se fuerza a "— Solo por medición —" (valor '').
     const segEl = document.getElementById('rcp_seg');
     if (segEl && opts.compareMeds && opts.compareMeds.length) segEl.value = '';
+    // eNPS: le pasamos cuál de las filas es la medición que se está
+    // reportando (vs. comparativos de años anteriores) para que el propio
+    // gráfico la destacre (fila más alta, etiqueta en azul marino vs. gris
+    // para el resto) — pedido explícito con un ejemplo de referencia.
+    RCP._irPrimaryMed = (defId === 'enps') ? med : null;
   }
   // El título ya lo pone la lámina de la plantilla — ocultar el del gráfico
-  // para no duplicarlo encima.
+  // para no duplicarlo encima (salvo 'grafico_por_pregunta' en modo
+  // encabezado de dimensión, ver RCP._dimHeaderStyle, que sí lo necesita).
   const hideTitleEl = document.getElementById('rcp_hide_title');
   if (hideTitleEl) hideTitleEl.checked = true;
-  // Alto explícito opcional (ej. eNPS: más flaco que el cálculo automático,
-  // que para un solo grupo igual arma una barra bastante gruesa).
+  // Alto explícito opcional (hoy solo lo usa 'grafico_por_pregunta' vía
+  // opts.dim — ver más abajo; eNPS dejó de forzarlo, ver comentario en
+  // irGenerate junto a la captura de eNPS).
   if (opts.altura) {
     const alturaEl = document.getElementById('rcp_altura');
     if (alturaEl) alturaEl.value = opts.altura;
@@ -14361,12 +14468,18 @@ async function irGenerate() {
       // después (fase de armado del zip) duplicando la lámina maestra.
       statusEl.textContent = 'Generando Resultados por Dimensión...';
       const dimItems = [];
-      for (const dim of R_DIMS) {
-        const img = await irCaptureRcpChart('grafico_por_pregunta', med, { dim: dim.nombre });
-        if (img) dimItems.push({ dim, img });
+      RCP._dimHeaderStyle = true;
+      try {
+        for (const dim of R_DIMS) {
+          const img = await irCaptureRcpChart('grafico_por_pregunta', med, { dim: dim.nombre });
+          if (img) dimItems.push({ dim, img });
+        }
+      } finally {
+        RCP._dimHeaderStyle = false;
       }
       IR._dimItems = dimItems; // usado por expandFn más abajo
     } finally {
+      RCP._irPrimaryMed = null;
       rGoSub('informe');
     }
     barEl.style.width = '70%';
